@@ -949,7 +949,7 @@ async function checkout(request: Request) {
           price_data: {
             currency: 'mxn',
             unit_amount: priceMxn * 100,
-            product_data: { name: premium ? 'Sugar Premium' : 'Paquete semanal Sugar', description: premium ? '30 días de chat y perfiles ilimitados, regalos y compartir o recibir WhatsApp y teléfono.' : '7 días de chat ilimitado y acceso a todos los perfiles. Pago único, no se renueva.' },
+            product_data: { name: premium ? 'Sugar Premium' : 'Paquete semanal Sugar', description: premium ? '30 días de chat y perfiles ilimitados, regalos y compartir o recibir WhatsApp y teléfono.' : 'Chat ilimitado y acceso a todos los perfiles. Se renueva automáticamente cada semana; cancela cuando quieras desde Perfil.' },
             recurring: premium ? { interval: 'day' as const, interval_count: 30 } : { interval: 'week' as const, interval_count: 1 },
           },
           quantity: 1,
