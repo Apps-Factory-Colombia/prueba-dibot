@@ -13,6 +13,8 @@ import { json, readJson, startApiServer } from './server'
 import { runWeeklyNotifications } from './notifications'
 import { moderateImage, type PhotoModerationResult } from './moderation'
 import { handleSafetyRequest, safetyReportCounts } from './safety'
+import { adminMessagingSummary, configureAdminMessaging, handleAdminMessaging } from './admin-messaging'
+import { revealsSplitPhone, splitNumberWindowMs, splitPhoneMessageIds, type SenderMessage } from './contact-guard'
 import { safetyNotificationsConfigured } from './safety-notify'
 
 const allowedRoles = new Set(['man', 'woman'])
@@ -102,7 +104,7 @@ function publicUser(user: UserRow) {
 
 /** Datos visibles solo para el propio usuario. */
 function ownUser(user: UserRow) {
-  return { ...publicUser(user), email: user.email, status: user.status, plan: user.plan, paidAt: isoDate(user.paidAt), weeklyAccessUntil: isoDate(weeklyAccessUntil(user)), premiumUntil: isoDate(user.premiumUntil), occupation: user.occupation, salary: user.salary, economicActivity: user.economicActivity, notificationsEnabled: user.notificationsEnabled, createdAt: isoDate(user.createdAt) }
+  return { ...publicUser(user), email: user.email, status: user.status, plan: user.plan, paidAt: isoDate(user.paidAt), weeklyAccessUntil: isoDate(weeklyAccessUntil(user)), premiumUntil: isoDate(user.premiumUntil), occupation: user.occupation, salary: user.salary, economicActivity: user.economicActivity, notificationsEnabled: user.notificationsEnabled, createdAt: isoDate(user.createdAt), ...(user.isTestAccount ? { qaPremium: user.qaPremium } : {}) }
 }
 
 function isActive(user: UserRow): boolean { return user.status === 'active' }
@@ -112,7 +114,7 @@ function weeklyAccessUntil(user: UserRow, mode = stripeMode()): Date | null {
   return mode === 'live' ? user.weeklyAccessLiveUntil ?? null : user.weeklyAccessTestUntil ?? null
 }
 function requiresPayment(user: UserRow): boolean {
-  if (isFreeAdultMan(user)) return false
+  if (isFreeAdultMan(user) || hasQaPremium(user)) return false
   const weeklyUntil = weeklyAccessUntil(user)
   const expiredWeeklyPass = user.role === 'man' && user.age < 35 && Boolean(weeklyUntil && weeklyUntil.getTime() <= Date.now())
   return !isActive(user) || expiredWeeklyPass
@@ -135,7 +137,7 @@ type OfferPayload = ReturnType<typeof offerResponse>
 function offerResponse(kind: 'weekly_access' | 'premium_gifts' = 'weekly_access') {
   return kind === 'premium_gifts'
     ? { regularPriceMxn: 199, launchPriceMxn: 199, currency: 'MXN', message: 'Sugar Premium cuesta $199.00 MXN cada 30 días e incluye chat y perfiles ilimitados, regalos y compartir o recibir WhatsApp y teléfono.', paymentMethods: ['card'], recurring: true, billingPeriod: '30 días' as const, billingInterval: '30days' as const, kind }
-    : { regularPriceMxn: 49, launchPriceMxn: 49, currency: 'MXN', message: 'El Paquete semanal cuesta $49.00 MXN por 7 días e incluye chat ilimitado y acceso a todos los perfiles. Pago único, no se renueva.', paymentMethods: ['card'], recurring: false, billingPeriod: 'semana' as const, billingInterval: 'week' as const, kind }
+    : { regularPriceMxn: 49, launchPriceMxn: 49, currency: 'MXN', message: 'El Paquete semanal cuesta $49.00 MXN por 7 días e incluye chat ilimitado y acceso a todos los perfiles. Se renueva automáticamente cada semana; cancela cuando quieras.', paymentMethods: ['card'], recurring: true, billingPeriod: 'semana' as const, billingInterval: 'week' as const, kind }
 }
 
 function paymentRequiredResponse(kind: 'weekly_access' | 'premium_gifts' = 'weekly_access', message?: string) {
@@ -151,7 +153,7 @@ async function hasActivePlan(userId: string, plans: string[], mode = stripeMode(
 }
 
 async function hasWeeklyAccess(user: UserRow): Promise<boolean> {
-  if (isFreeAdultMan(user)) return true
+  if (isFreeAdultMan(user) || hasQaPremium(user)) return true
   return await hasPremiumGiftAccess(user) || await hasPaidWeeklyAccess(user)
 }
 
@@ -161,7 +163,11 @@ async function hasPaidWeeklyAccess(user: UserRow): Promise<boolean> {
   return hasActivePlan(user.id, ['weekly_49_mxn', 'launch_49_mxn'])
 }
 
+/** Cuentas QA con Premium de prueba activado por el administrador: todo sin pagar. */
+function hasQaPremium(user: UserRow): boolean { return user.isTestAccount && user.qaPremium }
+
 async function hasPremiumGiftAccess(user: UserRow): Promise<boolean> {
+  if (hasQaPremium(user)) return true
   return hasActivePlan(user.id, ['premium_gifts_199_mxn'])
 }
 
@@ -192,6 +198,12 @@ function containsPhoneNumber(value: string): boolean {
 
 function containsContactInfo(value: string): boolean {
   return containsPhoneNumber(value) || /(?:https?:\/\/)?(?:wa\.me|(?:www\.)?(?:api\.)?whatsapp\.com|chat\.whatsapp\.com)\b/i.test(value)
+}
+
+async function recentMessagesFromSender(matchId: string, senderId: string): Promise<SenderMessage[]> {
+  return await db.select({ senderId: messages.senderId, body: messages.body, createdAt: messages.createdAt }).from(messages)
+    .where(and(eq(messages.matchId, matchId), eq(messages.senderId, senderId), gt(messages.createdAt, new Date(Date.now() - splitNumberWindowMs))))
+    .orderBy(desc(messages.createdAt)).limit(12)
 }
 
 function adminUser() { return { id: 'admin', email: process.env.ADMIN_EMAIL?.trim() || 'admin', role: 'admin', profileIdentity: null, name: 'Administrador', age: 0, country: '', city: '', bio: '', status: 'admin', createdAt: null } }
@@ -710,7 +722,8 @@ async function listMessages(request: Request, matchId: string) {
   const allowance = await messageAllowance(user)
   const waitingForAnswer = match.status === 'request' && match.requestedBy === user.id
   const canSendMessage = allowance.allowed && !waitingForAnswer
-  const visibleMessages = await hasPremiumGiftAccess(user) ? rows : rows.map((message) => containsContactInfo(message.body) ? { ...message, body: 'Contacto oculto. Sugar Premium permite compartir y recibir WhatsApp o teléfono.' } : message)
+  const splitPhoneIds = splitPhoneMessageIds(rows)
+  const visibleMessages = await hasPremiumGiftAccess(user) ? rows : rows.map((message) => containsContactInfo(message.body) || splitPhoneIds.has(message.id) ? { ...message, body: 'Contacto oculto. Sugar Premium permite compartir y recibir WhatsApp o teléfono.' } : message)
   return json({ data: visibleMessages, canSendMessage, matchStatus: match.status, direction: match.status === 'request' ? (waitingForAnswer ? 'outgoing' : 'incoming') : null })
 }
 
@@ -723,8 +736,8 @@ async function sendMessage(request: Request, matchId: string) {
   if (!allowance.allowed) return json({ error: 'CHAT_LIMIT_REACHED', message: 'Tu primer mensaje ya fue enviado. Activa el Paquete semanal para seguir conversando.' }, { status: 409 })
   const body = await readJson<{ body?: string }>(request)
   const messageBody = text(body.body, 'El mensaje', 1000)
-  if (!await hasPremiumGiftAccess(user) && containsContactInfo(messageBody)) {
-    return paymentRequiredResponse('premium_gifts', 'Para compartir o recibir WhatsApp y teléfono, activa Sugar Premium por $199.00 MXN cada 30 días.')
+  if (!await hasPremiumGiftAccess(user) && (containsContactInfo(messageBody) || revealsSplitPhone(await recentMessagesFromSender(matchId, user.id), messageBody))) {
+    return paymentRequiredResponse('premium_gifts', 'Para compartir o recibir WhatsApp y teléfono, activa Sugar Premium por $199.00 MXN cada 30 días. Tampoco se permite enviar un número en varias partes.')
   }
   // Responder una solicitud recibida equivale a aceptarla.
   if (match.status === 'request') await acceptChatRequest(match, user)
@@ -818,7 +831,7 @@ async function listLikes(request: Request) {
   return json({ data, total: data.length })
 }
 
-type NotificationInput = { kind: 'like' | 'match' | 'chat_request' | 'message'; actorId?: string; matchId?: string; title: string; body: string; store?: boolean }
+type NotificationInput = { kind: 'like' | 'match' | 'chat_request' | 'message' | 'support'; actorId?: string; matchId?: string; title: string; body: string; store?: boolean }
 
 /** Guarda el aviso en la app y envía la notificación nativa. Nunca bloquea la acción principal. */
 async function notifyUser(userId: string, notification: NotificationInput) {
@@ -902,12 +915,14 @@ async function checkout(request: Request) {
   if (premium && !['man', 'woman'].includes(user.role)) return json({ error: 'Este paquete no está disponible para esta cuenta.' }, { status: 403 })
   if (!premium && !['man', 'woman'].includes(user.role)) return json({ error: 'Este plan no está disponible para esta cuenta.' }, { status: 403 })
   const priceMxn = premium ? 199 : 49
-  const paymentMode = premium ? 'subscription' : 'payment'
+  // Ambos planes son suscripciones: el Paquete semanal se cobra cada 7 días hasta que se cancele.
+  const paymentMode = 'subscription' as const
   const offer = offerResponse(premium ? 'premium_gifts' : 'weekly_access')
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim()
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim()
   const mode = stripeMode()
-  const configuredPriceId = mode === 'live' ? liveStripePriceIds[plan] : mode === 'test' ? testStripePriceIds[plan] : null
+  // Los Price IDs del Paquete semanal en Stripe son de pago único; el semanal recurrente usa un precio en línea.
+  const configuredPriceId = !premium ? null : mode === 'live' ? liveStripePriceIds[plan] : mode === 'test' ? testStripePriceIds[plan] : null
   const expectedPrefix = mode === 'test' ? 'sk_test_' : mode === 'live' ? 'sk_live_' : ''
   const configuredBaseUrl = process.env.APP_BASE_URL?.trim() || (process.env.NODE_ENV === 'production' ? 'https://sugar-daddy.dibot.co' : 'http://localhost:5173')
   const configurationProblems: string[] = []
@@ -935,7 +950,7 @@ async function checkout(request: Request) {
             currency: 'mxn',
             unit_amount: priceMxn * 100,
             product_data: { name: premium ? 'Sugar Premium' : 'Paquete semanal Sugar', description: premium ? '30 días de chat y perfiles ilimitados, regalos y compartir o recibir WhatsApp y teléfono.' : '7 días de chat ilimitado y acceso a todos los perfiles. Pago único, no se renueva.' },
-            ...(premium ? { recurring: { interval: 'day' as const, interval_count: 30 } } : {}),
+            recurring: premium ? { interval: 'day' as const, interval_count: 30 } : { interval: 'week' as const, interval_count: 1 },
           },
           quantity: 1,
         }
@@ -946,7 +961,7 @@ async function checkout(request: Request) {
       locale: 'es',
       line_items: [lineItem],
       metadata: { appUserId: user.id, appPlan: plan },
-      ...(premium ? { subscription_data: { metadata: { appUserId: user.id, appPlan: plan } } } : {}),
+      subscription_data: { metadata: { appUserId: user.id, appPlan: plan } },
       success_url: `${baseUrl}/?payment=success&session_id={CHECKOUT_SESSION_ID}&plan=${plan}${nativeReturn ? '&native_return=1' : ''}`,
       cancel_url: `${baseUrl}/?payment=cancelled${nativeReturn ? '&native_return=1' : ''}`,
     })
@@ -965,10 +980,10 @@ async function checkout(request: Request) {
     type: 'stripe_checkout_created',
     amountMxn: priceMxn,
     status: 'pending',
-    payload: JSON.stringify({ currency: 'mxn', recurring: premium, mode, plan }),
+    payload: JSON.stringify({ currency: 'mxn', recurring: true, mode, plan }),
     createdAt: new Date(),
   }).onConflictDoNothing()
-  return json({ data: { checkoutUrl: stripeSession.url, paymentMethod: 'card', recurring: premium, offer } })
+  return json({ data: { checkoutUrl: stripeSession.url, paymentMethod: 'card', recurring: true, offer } })
 }
 
 async function billingStatus(request: Request) {
@@ -1151,8 +1166,9 @@ async function reconcilePendingCheckout(user: typeof users.$inferSelect, request
       const details = attempt.payload ? JSON.parse(attempt.payload) as { plan?: string } : {}
       const plan = details.plan === 'premium_gifts_199_mxn' ? 'premium_gifts_199_mxn' : 'weekly_49_mxn'
       const priceMxn = plan === 'premium_gifts_199_mxn' ? 199 : 49
-      const expectedMode = plan === 'premium_gifts_199_mxn' ? 'subscription' : 'payment'
       const checkoutSession = await stripe.checkout.sessions.retrieve(attempt.externalId)
+      // El semanal pasó de pago único a suscripción: se aceptan sesiones antiguas en modo payment.
+      const expectedMode = plan === 'premium_gifts_199_mxn' || checkoutSession.mode === 'subscription' ? 'subscription' : 'payment'
       const references = [checkoutSession.metadata?.appUserId, checkoutSession.client_reference_id].filter((value): value is string => Boolean(value))
       const belongsToUser = references.length > 0 && references.every((value) => value === user.id)
       const paid = belongsToUser
@@ -1168,15 +1184,17 @@ async function reconcilePendingCheckout(user: typeof users.$inferSelect, request
       const now = new Date()
       const subscriptionId = stripeId(checkoutSession.subscription)
       const customerId = stripeId(checkoutSession.customer)
-      if (plan === 'weekly_49_mxn') await grantWeeklyAccess(user.id, now)
-      else {
+      if (plan === 'weekly_49_mxn') {
+        await upsertStripeSubscription(user.id, subscriptionId, customerId, 'active', now, null, plan, mode)
+        await grantWeeklyAccess(user.id, now)
+      } else {
         await upsertStripeSubscription(user.id, subscriptionId, customerId, 'active', now, null, plan, mode)
         await grantPremiumAccess(user.id, now)
       }
       await db.update(paymentEvents).set({
         status: 'paid',
         amountMxn: priceMxn,
-        payload: JSON.stringify({ currency: 'mxn', recurring: plan === 'premium_gifts_199_mxn', plan, reconciledBy: 'checkout_session', subscriptionId, customerId }),
+        payload: JSON.stringify({ currency: 'mxn', recurring: Boolean(subscriptionId), plan, reconciledBy: 'checkout_session', subscriptionId, customerId }),
       }).where(eq(paymentEvents.id, attempt.id))
       return
     } catch {
@@ -1260,7 +1278,7 @@ async function stripeWebhook(request: Request) {
     subscriptionId = stripeId(checkoutSession.subscription)
     customerId = stripeId(checkoutSession.customer)
     amountMxn = checkoutSession.amount_total == null ? null : Math.round(checkoutSession.amount_total / 100)
-    const expectedMode = plan === 'premium_gifts_199_mxn' ? 'subscription' : 'payment'
+    const expectedMode = plan === 'premium_gifts_199_mxn' || checkoutSession.mode === 'subscription' ? 'subscription' : 'payment'
     const paid = checkoutSession.mode === expectedMode
       && checkoutSession.currency?.toLowerCase() === 'mxn'
       && checkoutSession.amount_total === priceMxn * 100
@@ -1269,6 +1287,7 @@ async function stripeWebhook(request: Request) {
     status = paid ? 'paid' : event.type === 'checkout.session.async_payment_failed' ? 'failed' : 'pending'
     if (userId && await findUser(userId)) {
       if (plan === 'weekly_49_mxn') {
+        if (subscriptionId) await upsertStripeSubscription(userId, subscriptionId, customerId, paid ? 'active' : 'incomplete', now, null, plan, mode)
         if (paid) await grantWeeklyAccess(userId, now)
       } else {
         await upsertStripeSubscription(userId, subscriptionId, customerId, paid ? 'active' : 'incomplete', now, null, plan, mode)
@@ -1297,7 +1316,8 @@ async function stripeWebhook(request: Request) {
       status = paid ? 'paid' : event.type === 'invoice.payment_failed' ? 'failed' : 'unverified'
       await upsertStripeSubscription(user.id, subscriptionId, customerId, paid ? 'active' : 'past_due', now, null, plan, mode)
       if (plan === 'premium_gifts_199_mxn') { if (paid) await grantPremiumAccess(user.id, now) }
-      else await setStripeUserPaid(user.id, paid, now)
+      else if (paid) await grantWeeklyAccess(user.id, now)
+      else await setStripeUserPaid(user.id, false, now)
     } else {
       status = 'orphaned'
       userId = null
@@ -1571,6 +1591,7 @@ async function adminOverview(request: Request) {
     openReports: safetyCounts.active,
     urgentReports: safetyCounts.urgentActive,
     safetyNotificationsConfigured: safetyNotificationsConfigured(),
+    messaging: await adminMessagingSummary(),
     giftsSent30d: Number(giftsSent[0]?.value ?? 0),
     giftCategories: Number(giftCategoryCount[0]?.value ?? 0),
     newReal30d: Number(newReal30d[0]?.value ?? 0),
@@ -2122,6 +2143,8 @@ async function handler(request: Request): Promise<Response> {
     if (request.method === 'POST' && url.pathname === '/api/auth/draft') return await saveRegistrationDraft(request)
     const safetyResponse = await handleSafetyRequest(request, url)
     if (safetyResponse) return safetyResponse
+    const adminMessagingResponse = await handleAdminMessaging(request, url)
+    if (adminMessagingResponse) return adminMessagingResponse
     if (request.method === 'POST' && url.pathname === '/api/auth/register') return await register(request)
     if (request.method === 'POST' && url.pathname === '/api/auth/login') return await login(request)
     if (request.method === 'POST' && url.pathname === '/api/auth/admin/login') return await login(request, true)
@@ -2212,5 +2235,10 @@ async function handler(request: Request): Promise<Response> {
     return json({ error: 'Error interno del servidor.' }, { status: 500 })
   }
 }
+
+configureAdminMessaging({
+  notifyUser: (userId, notification) => notifyUser(userId, { ...notification, actorId: notification.actorId ?? undefined, matchId: notification.matchId ?? undefined } as NotificationInput),
+  acceptChatRequest,
+})
 
 startApiServer(handler)

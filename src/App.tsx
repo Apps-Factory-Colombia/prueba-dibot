@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertTriangle, ArrowLeft, Flag, ArrowRight, ArrowUp, BadgeCheck, Check, ChevronRight, Coffee, Compass, CreditCard, Eye, EyeOff, Flower2, Footprints, Gem, Gift, Heart, ImagePlus, LogOut, MapPin, MessageCircle, MessageSquare, Pencil, Plane, Plus, Search, Send, ShieldCheck, Shirt, ShoppingBag, Briefcase, Sparkles, Star, Trash2, UserRound, Wallet, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Crown, Flag, ArrowRight, ArrowUp, BadgeCheck, Check, ChevronRight, Coffee, Compass, CreditCard, Eye, EyeOff, Flower2, Footprints, Gem, Gift, Heart, ImagePlus, LogOut, MapPin, MessageCircle, MessageSquare, Pencil, Plane, Plus, Search, Send, ShieldCheck, Shirt, ShoppingBag, Briefcase, Sparkles, Star, Trash2, UserRound, Wallet, X } from 'lucide-react'
 import { ApiError, apiRequest, photoFor, type BackendPhoto, type BackendUser, type Offer } from './lib/api'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
@@ -9,7 +9,7 @@ import { checkoutClient, isAndroidApp, openStripeCheckout } from './lib/stripe-c
 import { MexicanCitySelect } from './components/app/MexicanCitySelect'
 import { enablePushNotifications, initPushNotifications, unregisterPushToken, type PushPermission } from './lib/push'
 import { SugarLoader } from './components/app/SugarLoader'
-import { AdminInbox, AdminQaViewer } from './components/app/AdminInbox'
+import { AdminMessaging, type MessagingIntent, type MessagingSummary, type Person as MessagingPerson } from './components/app/AdminMessaging'
 import { AdminSafetyReports, SafetyReportForm, SafetySettingsCard, type ReportableMessage } from './components/app/SafetyCenter'
 import { childSafetyStandardsPath, safetyReasonLabels } from './components/app/safety-reasons'
 
@@ -65,7 +65,7 @@ const legalContent: Record<LegalKind, { title: string; updated: string; sections
       { heading: 'Proveedores y divulgaciones', paragraphs: ['El operador utiliza proveedores técnicos para alojar el servicio, operar la base de datos, almacenar fotos de forma privada y enviar correos de notificación. El personal autorizado del operador puede acceder a datos cuando sea necesario para soporte, seguridad, moderación o cumplimiento legal. No se venden datos personales. También puede haber divulgación cuando la exija la ley, para responder a una solicitud válida de autoridad o para proteger derechos y seguridad.'] },
       { heading: 'Transferencias internacionales', paragraphs: ['Los proveedores de infraestructura pueden procesar o almacenar información en países distintos del tuyo. El operador debe aplicar las garantías exigidas por la legislación que corresponda y facilitar, a solicitud, información sobre los proveedores y transferencias aplicables.'] },
       { heading: 'Fotos, reportes y seguridad', paragraphs: ['Las fotos se guardan en almacenamiento privado y se sirven mediante enlaces temporales; las fotos nuevas requieren aprobación antes de mostrarse. Los reportes pueden incluir el perfil denunciado, el motivo y el detalle que escribiste, y se conservan para investigar incidentes y proteger a la comunidad.'] },
-      { heading: 'Pagos', paragraphs: ['Sugar puede ofrecer un Paquete semanal de $49 MXN por 7 días, con pago único y sin renovación, para chat y acceso a todos los perfiles. Sugar Premium cuesta $199 MXN cada 30 días con renovación; incluye chat y perfiles ilimitados, enviar y recibir regalos, y compartir o recibir WhatsApp o teléfono. Los pagos se procesan con tarjeta por Stripe; Sugar no guarda números de tarjeta. Los valores de los regalos son referencias y no se cobran ni se transfieren entre usuarios.'] },
+      { heading: 'Pagos', paragraphs: ['Sugar puede ofrecer un Paquete semanal de $49 MXN cada 7 días, con renovación automática semanal hasta que lo canceles desde Perfil → Administrar plan, para chat y acceso a todos los perfiles. Sugar Premium cuesta $199 MXN cada 30 días con renovación; incluye chat y perfiles ilimitados, enviar y recibir regalos, y compartir o recibir WhatsApp o teléfono. Los pagos se procesan con tarjeta por Stripe; Sugar no guarda números de tarjeta. Los valores de los regalos son referencias y no se cobran ni se transfieren entre usuarios.'] },
       { heading: 'Conservación y eliminación', paragraphs: ['La información de la cuenta se conserva mientras la cuenta esté activa. Puedes eliminarla desde Perfil o desde la página Eliminar mi cuenta; el sistema elimina el perfil, fotos, matches, mensajes, soporte, likes/pases, bloqueos y registros de notificaciones asociados. Los reportes de seguridad pueden conservarse después de eliminar una cuenta cuando sea necesario para investigar abuso, proteger a usuarios o cumplir la ley.'] },
       { heading: 'Tus derechos y cómo contactarnos', paragraphs: ['Según tu lugar de residencia, puedes solicitar acceso, copia, corrección, actualización, eliminación o limitación del tratamiento, o presentar una oposición/reclamación cuando corresponda. Para ejercer estos derechos, contacta al cliente operador desde Soporte Sugar. Si ya no puedes entrar a la app, solicita al desarrollador el canal vigente del operador: appsfactorycolombia@gmail.com. La solicitud debe permitir verificar que eres titular de la cuenta; no envíes contraseñas ni documentos sensibles por chat.'] },
       { heading: 'Seguridad y cookies', paragraphs: ['Las contraseñas se almacenan mediante hash y la sesión utiliza una cookie HttpOnly, firmada y con protección SameSite. Las fotos se guardan como privadas y el acceso se limita mediante enlaces temporales. Ningún sistema puede garantizar seguridad absoluta; si detectas un problema, avisa al operador por Soporte Sugar.'] },
@@ -294,7 +294,7 @@ function OfferModal({ offer, onClose, onUserUpdated }: { offer: Offer; onClose: 
     <button className="modal-close" onClick={onClose} disabled={busy} aria-label="Cerrar"><X size={19} /></button>
     <div className="offer-modal__hero"><div className="offer-icon"><Sparkles size={22} /></div><span className="offer-modal__badge">{premium ? 'SUGAR PREMIUM' : 'PAQUETE SEMANAL'}</span><h2 id="offer-title">{premium ? 'Sugar Premium' : 'Paquete semanal'}</h2><p>{offer.message || `Paga solo $${offer.launchPriceMxn} MXN por ${period}.`}</p></div>
     <div className="offer-price">{offer.regularPriceMxn > offer.launchPriceMxn && <s>${offer.regularPriceMxn}</s>}<strong>${offer.launchPriceMxn}</strong><span>MXN / {period}</span></div>
-    <div className="offer-benefits"><span><Check size={15} /> {premium ? 'Chat y perfiles ilimitados por 30 días' : 'Chat y todos los perfiles por 7 días'}</span><span><Check size={15} /> {premium ? 'Regalos y compartir o recibir WhatsApp y teléfono' : 'Pago único, no se renueva'}</span></div>
+    <div className="offer-benefits"><span><Check size={15} /> {premium ? 'Chat y perfiles ilimitados por 30 días' : 'Chat y todos los perfiles por 7 días'}</span><span><Check size={15} /> {premium ? 'Regalos y compartir o recibir WhatsApp y teléfono' : 'Se renueva cada semana · cancela cuando quieras'}</span></div>
     <div className="payment-methods"><button type="button" className="is-active" disabled><CreditCard size={16} /> Pago con tarjeta</button></div>
     {error && <p className="form-error">{error}</p>}
     <button className="button button--primary button--wide" onClick={() => void buy()} disabled={busy}>{busy ? 'Abriendo Stripe…' : 'Continuar al pago'} <ArrowRight size={18} /></button>
@@ -586,7 +586,7 @@ function Discover({ accessStatus, onMatch, onProfile }: { accessStatus?: string;
   return <section className="screen discover-screen">
     <header className="screen-header"><div><span className="eyebrow"><Compass size={14} /> Descubrir</span><h1>Conexiones para ti</h1></div><button className="icon-button" aria-label="Abrir mi perfil" onClick={onProfile}><UserRound size={19} /></button></header>
     {error && <p className="form-error">{error}</p>}
-    {membershipOffer ? <div className="empty-card empty-card--profile"><div className="empty-card__icon"><Sparkles size={27} /></div><h2>Activa el pase de 7 días</h2><p>Ve más perfiles y chatea sin límites por $49.00 MXN, pago único.</p><button className="button button--primary" onClick={() => window.dispatchEvent(new CustomEvent<Offer>('dibot:payment-required', { detail: membershipOffer }))}>Ver pase <ArrowRight size={17} /></button></div> : needsProfile ? <div className="empty-card empty-card--profile"><div className="empty-card__icon"><ImagePlus size={27} /></div><h2>Completa tu perfil</h2><p>Agrega tus 3 fotos para comenzar a descubrir conexiones.</p><button className="button button--primary" onClick={onProfile}>Completar perfil <ArrowRight size={17} /></button></div> : reviewMessage ? <div className="empty-card empty-card--profile"><div className="empty-card__icon"><ShieldCheck size={27} /></div><h2>Tus fotos están en revisión</h2><p>{reviewMessage}</p></div> : current ? <>
+    {membershipOffer ? <div className="empty-card empty-card--profile"><div className="empty-card__icon"><Sparkles size={27} /></div><h2>Activa el pase de 7 días</h2><p>Ve más perfiles y chatea sin límites por $49.00 MXN a la semana. Cancela cuando quieras.</p><button className="button button--primary" onClick={() => window.dispatchEvent(new CustomEvent<Offer>('dibot:payment-required', { detail: membershipOffer }))}>Ver pase <ArrowRight size={17} /></button></div> : needsProfile ? <div className="empty-card empty-card--profile"><div className="empty-card__icon"><ImagePlus size={27} /></div><h2>Completa tu perfil</h2><p>Agrega tus 3 fotos para comenzar a descubrir conexiones.</p><button className="button button--primary" onClick={onProfile}>Completar perfil <ArrowRight size={17} /></button></div> : reviewMessage ? <div className="empty-card empty-card--profile"><div className="empty-card__icon"><ShieldCheck size={27} /></div><h2>Tus fotos están en revisión</h2><p>{reviewMessage}</p></div> : current ? <>
       <div className="swipe-deck" aria-label="Perfiles para descubrir">
         {next && <article className="profile-card profile-card--back" aria-hidden="true"><img src={photoFor(next)} alt="" /></article>}
         <article key={current.id} className={`profile-card profile-card--front ${dragging ? 'is-dragging' : ''} ${leaving ? 'is-leaving' : ''}`} style={{ transform: `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${rotation}deg)`, transition: dragging ? 'none' : undefined }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform') swipeCompletion.current?.() }} aria-label="Desliza para decidir">
@@ -1202,7 +1202,7 @@ function EditProfileModal({ user, onClose, onSaved }: { user: BackendUser; onClo
 
 type BillingSummary = { mode: 'test' | 'live'; plan: string | null; planName: string; amountMxn: number; status: 'active' | 'none'; endsAt: string | null; cancelAtPeriodEnd: boolean; recurring: boolean; canManage: boolean; verified: boolean }
 
-const weeklyPlanOffer: Offer = { regularPriceMxn: 49, launchPriceMxn: 49, currency: 'MXN', message: 'El Paquete semanal cuesta $49.00 MXN por 7 días e incluye chat ilimitado y acceso a todos los perfiles. Pago único, no se renueva.', paymentMethods: ['card'], recurring: false, billingPeriod: 'semana', billingInterval: 'week', kind: 'weekly_access' }
+const weeklyPlanOffer: Offer = { regularPriceMxn: 49, launchPriceMxn: 49, currency: 'MXN', message: 'El Paquete semanal cuesta $49.00 MXN por 7 días e incluye chat ilimitado y acceso a todos los perfiles. Se renueva automáticamente cada semana; cancela cuando quieras.', paymentMethods: ['card'], recurring: true, billingPeriod: 'semana', billingInterval: 'week', kind: 'weekly_access' }
 const premiumPlanOffer: Offer = { regularPriceMxn: 199, launchPriceMxn: 199, currency: 'MXN', message: 'Sugar Premium cuesta $199.00 MXN cada 30 días e incluye chat y perfiles ilimitados, regalos y compartir o recibir WhatsApp y teléfono.', paymentMethods: ['card'], recurring: true, billingPeriod: '30 días', billingInterval: '30days', kind: 'premium_gifts' }
 
 function billingDate(value: string | null): string | null {
@@ -1245,7 +1245,7 @@ function BillingPanel({ user, onUserUpdated }: { user: BackendUser; onUserUpdate
     <div className="billing-current">
       <p className="billing-card__copy">{loading ? <span className="billing-card__loading" role="status" aria-label="Consultando tu plan"><SugarLoader compact /></span> : summary?.status === 'active' && isPremium
         ? summary.cancelAtPeriodEnd ? `Sugar Premium está activo y se cancelará al terminar el periodo${endsAt ? `, el ${endsAt}` : ''}.` : `Sugar Premium está activo${endsAt ? ` hasta el ${endsAt}` : ''}.`
-        : isWeekly ? summary?.cancelAtPeriodEnd ? `Paquete semanal activo; se cancelará al terminar el periodo${endsAt ? `, el ${endsAt}` : ''}.` : `Paquete semanal activo${endsAt ? ` hasta el ${endsAt}` : ''}. Pago único, sin renovación.`
+        : isWeekly ? summary?.cancelAtPeriodEnd ? `Paquete semanal activo; se cancelará al terminar el periodo${endsAt ? `, el ${endsAt}` : ''}.` : summary?.recurring ? `Paquete semanal activo; se renueva automáticamente${endsAt ? ` el ${endsAt}` : ''}.` : `Paquete semanal activo${endsAt ? ` hasta el ${endsAt}` : ''}. Este pago fue único; al vencer podrás activar la renovación semanal.`
           : summary?.planName === 'Acceso gratuito' ? 'Tu acceso gratuito está activo.'
             : 'No tienes un plan de pago activo en este modo de Stripe.'}</p>
       {summary?.canManage && <button className="outline-button billing-manage" onClick={() => void managePlan()} disabled={busy || loading}><CreditCard size={16} /> {busy ? 'Abriendo Stripe…' : 'Administrar plan'} <ArrowRight size={15} /></button>}
@@ -1255,7 +1255,7 @@ function BillingPanel({ user, onUserUpdated }: { user: BackendUser; onUserUpdate
         <header><b>Paquete semanal</b><span className="billing-plan__state">{isWeekly ? 'Plan actual' : isPremium ? 'Incluido en Premium' : '7 días'}</span></header>
         <div className="billing-plan__price"><strong>$49</strong><span>MXN / 7 días</span></div>
         <p>Chat y acceso a todos los perfiles durante 7 días.</p>
-        <small>{weeklyEligible ? 'Pago único, no se renueva.' : 'Tu cuenta tiene acceso gratuito a perfiles y chat.'}</small>
+        <small>{weeklyEligible ? 'Se cobra cada 7 días hasta que lo canceles.' : 'Tu cuenta tiene acceso gratuito a perfiles y chat.'}</small>
         <button type="button" className="outline-button" onClick={() => setOffer(weeklyPlanOffer)} disabled={loading || isWeekly || isPremium || !weeklyEligible}>{isWeekly ? 'Plan activo' : isPremium ? 'Incluido en Premium' : !weeklyEligible ? 'No requerido para tu cuenta' : 'Elegir paquete semanal'}</button>
       </article>
       <article className={`billing-plan billing-plan--premium ${isPremium ? 'is-current' : ''}`}>
@@ -1513,7 +1513,9 @@ function AdminGifts() {
   </section>
 }
 
-type AdminTestUser = Omit<BackendUser, 'photos'> & { isTestAccount: true; salary?: string | null; photos?: Array<BackendPhoto & { key?: string }> }
+type AdminTestUser = Omit<BackendUser, 'photos'> & { isTestAccount: true; qaPremium?: boolean; salary?: string | null; photos?: Array<BackendPhoto & { key?: string }> }
+// Filtros de la pestaña QA: se conservan al ir a Mensajes y volver.
+const qaTabMemory: { scope: 'test' | 'real'; roleFilter: 'all' | 'woman' | 'man'; searchQuery: string; page: number } = { scope: 'test', roleFilter: 'all', searchQuery: '', page: 1 }
 type AdminTestPhoto = NonNullable<AdminTestUser['photos']>[number]
 
 function AdminTestPhotoSlot({ position, photo, file, onChange }: { position: number; photo?: AdminTestPhoto; file: File | null; onChange: (file: File | null) => void }) {
@@ -1532,7 +1534,7 @@ function AdminTestPhotoSlot({ position, photo, file, onChange }: { position: num
   </label>
 }
 
-function AdminTestUsers({ onOpenMessages }: { onOpenMessages?: (user: AdminTestUser) => void }) {
+function AdminTestUsers({ onOpenMessages, onWriteToReal, onOpenUser }: { onOpenMessages?: (user: AdminTestUser) => void; onWriteToReal?: (person: MessagingPerson) => void; onOpenUser?: (userId: string) => void }) {
   const [users, setUsers] = useState<AdminTestUser[]>([])
   const [serverTotal, setServerTotal] = useState(0)
   const [serverRoleCounts, setServerRoleCounts] = useState({ all: 0, woman: 0, man: 0 })
@@ -1543,9 +1545,22 @@ function AdminTestUsers({ onOpenMessages }: { onOpenMessages?: (user: AdminTestU
   const [formOpen, setFormOpen] = useState(false)
   const [formStep, setFormStep] = useState<1 | 2>(1)
   const [editing, setEditing] = useState<AdminTestUser | null>(null)
-  const [roleFilter, setRoleFilter] = useState<'all' | 'woman' | 'man'>('all')
-  const [searchQuery, setSearchQuery] = useState('')
-  const [page, setPage] = useState(1)
+  const [roleFilter, setRoleFilter] = useState<'all' | 'woman' | 'man'>(qaTabMemory.roleFilter)
+  const [searchQuery, setSearchQuery] = useState(qaTabMemory.searchQuery)
+  const [page, setPage] = useState(qaTabMemory.page)
+  const [scope, setScope] = useState<'test' | 'real'>(qaTabMemory.scope)
+  const [realUsers, setRealUsers] = useState<MessagingPerson[] | null>(null)
+  const [realCounts, setRealCounts] = useState({ all: 0, woman: 0, man: 0 })
+  const [premiumBusy, setPremiumBusy] = useState('')
+  useEffect(() => { Object.assign(qaTabMemory, { scope, roleFilter, searchQuery, page }) }, [scope, roleFilter, searchQuery, page])
+  useEffect(() => {
+    if (scope !== 'real') return
+    let cancelled = false
+    apiRequest<{ data: MessagingPerson[]; roleCounts: { all: number; woman: number; man: number } }>('/api/admin/qa/real-users?role=all')
+      .then((response) => { if (!cancelled) { setRealUsers(response.data); setRealCounts(response.roleCounts) } })
+      .catch((caught) => { if (!cancelled) setError(caught instanceof ApiError ? caught.message : 'No se pudieron cargar los usuarios reales.') })
+    return () => { cancelled = true }
+  }, [scope])
   const [role, setRole] = useState<'man' | 'woman'>('woman')
   const [name, setName] = useState('')
   const [age, setAge] = useState('25')
@@ -1580,6 +1595,29 @@ function AdminTestUsers({ onOpenMessages }: { onOpenMessages?: (user: AdminTestU
   }, [formOpen])
 
   const pageSize = 10
+  const togglePremium = async (user: AdminTestUser) => {
+    setPremiumBusy(user.id); setError('')
+    try {
+      await apiRequest(`/api/admin/qa/profiles/${user.id}/premium`, { method: 'PATCH', body: JSON.stringify({ qaPremium: !user.qaPremium }) })
+      setUsers((current) => current.map((item) => item.id === user.id ? { ...item, qaPremium: !user.qaPremium, status: !user.qaPremium ? 'active' : item.status } : item))
+    } catch (caught) { setError(caught instanceof ApiError ? caught.message : 'No se pudo cambiar Premium de prueba.') }
+    finally { setPremiumBusy('') }
+  }
+  const premiumForAll = async (enabled: boolean) => {
+    const target = roleFilter === 'all' ? 'todas las cuentas de prueba' : roleFilter === 'man' ? 'todos los hombres de prueba' : 'todas las mujeres de prueba'
+    if (!window.confirm(enabled ? `¿Activar Premium de prueba en ${target}? Podrán enviar regalos, chatear sin límite y compartir contacto sin pagar, y quedarán activas.` : `¿Quitar Premium de prueba a ${target}?`)) return
+    setPremiumBusy('all'); setError('')
+    try { await apiRequest('/api/admin/qa/premium-all', { method: 'POST', body: JSON.stringify({ qaPremium: enabled, role: roleFilter === 'all' ? undefined : roleFilter }) }); await load() }
+    catch (caught) { setError(caught instanceof ApiError ? caught.message : 'No se pudo actualizar Premium de prueba.') }
+    finally { setPremiumBusy('') }
+  }
+  const premiumCount = users.filter((user) => user.qaPremium && (roleFilter === 'all' || user.role === roleFilter)).length
+  const filteredReal = (realUsers ?? []).filter((user) => (roleFilter === 'all' || user.role === roleFilter) && (!searchQuery.trim() || [user.name, user.email, user.city].some((value) => value.toLocaleLowerCase('es-MX').includes(searchQuery.trim().toLocaleLowerCase('es-MX')))))
+  const realBlock = <div className="admin-test-browser">
+    <label className="admin-test-search"><Search size={17} aria-hidden="true" /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Nombre, correo o ciudad" aria-label="Buscar usuarios reales" /><span>{filteredReal.length}</span></label>
+    <div className="admin-test-filters" role="group" aria-label="Filtrar usuarios reales por tipo">{([['all', 'Todos'], ['woman', 'Mujeres'], ['man', 'Hombres']] as const).map(([filter, label]) => <button className={roleFilter === filter ? 'admin-test-filter is-active' : 'admin-test-filter'} type="button" key={filter} aria-pressed={roleFilter === filter} onClick={() => setRoleFilter(filter)}>{label}<span>{realCounts[filter]}</span></button>)}</div>
+    {!realUsers ? <Loading /> : filteredReal.length ? <div className="admin-test-list">{filteredReal.map((user) => <article className="admin-test-user" key={user.id}><div className="admin-test-user__top"><div className="admin-test-user__avatar">{user.photo ? <img src={user.photo} alt={`Foto de ${user.name}`} /> : <UserRound size={22} aria-hidden="true" />}</div><div className="admin-test-user__identity"><b>{user.name}, {user.age}</b><small>{user.email}</small><small>{user.city}</small><div className="admin-test-user__badges"><span className="admin-test-user__role">{user.role === 'man' ? 'Hombre' : 'Mujer'}</span><span className="admin-test-user__role admin-test-user__role--real">Real</span><span className={user.status === 'active' ? 'status status--active' : 'status'}>{adminStatusLabel(user.status)}</span></div></div><div className="admin-test-user__actions">{onWriteToReal && user.status === 'active' && <button type="button" className="outline-button" onClick={() => onWriteToReal(user)}><MessageSquare size={14} /> Escribir desde QA</button>}{onOpenUser && <button type="button" className="outline-button" onClick={() => onOpenUser(user.id)}><UserRound size={14} /> Ficha</button>}</div></div></article>)}</div> : <div className="admin-test-empty"><UserRound size={22} /><b>No hay usuarios reales con esos filtros</b></div>}
+  </div>
   const localRoleCounts = users.reduce((counts, user) => {
     counts.all += 1
     counts[user.role === 'man' ? 'man' : 'woman'] += 1
@@ -1665,7 +1703,7 @@ function AdminTestUsers({ onOpenMessages }: { onOpenMessages?: (user: AdminTestU
     <footer className="admin-test-wizard__actions"><button type="button" className="outline-button" onClick={formStep === 1 ? closeForm : () => setFormStep(1)} disabled={saving}>{formStep === 1 ? 'Cancelar' : 'Atrás'}</button>{formStep === 1 ? <button type="button" className="button button--primary" onClick={continueToPhotos}>Continuar <ChevronRight size={17} /></button> : <button className="button button--primary" type="button" onClick={() => void save()} disabled={saving}>{saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Crear cuenta de prueba'} <Check size={16} /></button>}</footer>
   </section></div>, document.body)
 
-  return <section className="admin-panel admin-test-panel"><div className="admin-panel-heading"><div><span className="eyebrow"><ImagePlus size={13} /> QA aislado</span><h2>Usuarios de prueba</h2></div><span className="admin-count">{serverTotal}</span></div><p className="admin-test-intro">Crea perfiles para Descubrir, cambiar sus fotos y activar o suspender cuentas. Solo aparecen aquí las cuentas marcadas como prueba.</p>{credentials && <div className="admin-test-credentials"><b>Cuenta creada. Guarda estos datos para iniciar sesión:</b><span>{credentials.email}</span><span>{credentials.password}</span></div>}{formOpen ? form : <button className="button button--primary admin-test-create" onClick={openCreate}><Plus size={17} /> Crear perfil de prueba</button>}{error && !formOpen && <p className="form-error" role="alert">{error}</p>}{loading ? <Loading /> : users.length ? <><div className="admin-test-browser"><label className="admin-test-search"><Search size={17} aria-hidden="true" /><input value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setPage(1) }} placeholder="Nombre, correo o ciudad" aria-label="Buscar usuarios de prueba" /><span>{filteredUsers.length}</span></label><div className="admin-test-filters" role="group" aria-label="Filtrar perfiles por tipo">{([['all', 'Todos'], ['woman', 'Mujeres'], ['man', 'Hombres']] as const).map(([filter, label]) => <button className={roleFilter === filter ? 'admin-test-filter is-active' : 'admin-test-filter'} type="button" key={filter} aria-pressed={roleFilter === filter} onClick={() => { setRoleFilter(filter); setPage(1) }}>{label}<span>{roleCounts[filter]}</span></button>)}</div></div>{visibleUsers.length ? <div className="admin-test-list">{visibleUsers.map((user) => { const firstPhoto = user.photos?.[0]; return <article className="admin-test-user" key={user.id}><div className="admin-test-user__top"><div className="admin-test-user__avatar">{firstPhoto ? <img src={firstPhoto.url} alt={`Foto de ${user.name}`} /> : <UserRound size={22} aria-hidden="true" />}<span>{user.photos?.length ?? 0} fotos</span></div><div className="admin-test-user__identity"><b>{user.name}, {user.age}</b><small>{user.email}</small><small>{user.city}</small><div className="admin-test-user__badges"><span className="admin-test-user__role">{user.role === 'man' ? 'Hombre' : 'Mujer'}</span><span className={user.status === 'suspended' ? 'status' : 'status status--active'}>{user.status === 'suspended' ? 'Suspendida' : 'Activa'}</span></div></div><div className="admin-test-user__actions">{onOpenMessages && <button type="button" className="outline-button" onClick={() => onOpenMessages(user)}><MessageSquare size={14} /> Mensajes</button>}<button type="button" className="outline-button" onClick={() => openEdit(user)} aria-label={`Editar a ${user.name}`}><Pencil size={14} /> Editar</button></div></div></article> })}</div> : <div className="admin-test-empty"><UserRound size={22} /><b>No hay perfiles con esos filtros</b><span>Prueba otra búsqueda o cambia el tipo de perfil.</span><button className="outline-button" onClick={() => { setSearchQuery(''); setRoleFilter('all'); setPage(1) }}>Limpiar filtros</button></div>}{filteredUsers.length > 0 && <div className="admin-test-pagination"><span>{pageStart + 1}–{Math.min(pageStart + pageSize, filteredUsers.length)} de {filteredUsers.length} perfiles</span><div><button type="button" className="admin-test-page-button" aria-label="Página anterior" disabled={currentPage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}><ArrowLeft size={16} /></button><b>Página {currentPage} de {pageCount}</b><button type="button" className="admin-test-page-button" aria-label="Página siguiente" disabled={currentPage >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}><ArrowRight size={16} /></button></div></div>}</> : <p className="chat-empty">No hay perfiles de prueba todavía. Crea el primero aquí.</p>}</section>
+  return <section className="admin-panel admin-test-panel"><div className="admin-panel-heading"><div><span className="eyebrow"><ImagePlus size={13} /> QA aislado</span><h2>Usuarios de prueba</h2></div><span className="admin-count">{serverTotal}</span></div><p className="admin-test-intro">{scope === 'test' ? 'Crea perfiles para Descubrir, cambia sus fotos, activa Premium de prueba y escribe como ellos desde Mensajes.' : 'Usuarios reales registrados. Escríbeles desde cualquier perfil de prueba del otro tipo.'}</p><div className="admin-scope admin-test-scope" role="tablist" aria-label="Tipo de cuentas">{([['test', `De prueba (${serverTotal})`], ['real', `Reales (${realCounts.all || '…'})`]] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={scope === value} className={scope === value ? 'is-active' : ''} onClick={() => { setScope(value); setPage(1) }}>{label}</button>)}</div>{scope === 'test' && users.length > 0 && <div className="admin-test-premium-bar"><span><Crown size={15} /> Premium de prueba: <b>{premiumCount}</b> {roleFilter === 'all' ? 'cuentas' : roleFilter === 'man' ? 'hombres' : 'mujeres'}</span><div><button type="button" className="outline-button" disabled={premiumBusy !== ''} onClick={() => void premiumForAll(true)}>Activar a {roleFilter === 'all' ? 'todas' : roleFilter === 'man' ? 'hombres' : 'mujeres'}</button>{premiumCount > 0 && <button type="button" className="text-button" disabled={premiumBusy !== ''} onClick={() => void premiumForAll(false)}>Quitar</button>}</div></div>}{credentials && <div className="admin-test-credentials"><b>Cuenta creada. Guarda estos datos para iniciar sesión:</b><span>{credentials.email}</span><span>{credentials.password}</span></div>}{formOpen ? form : scope === 'test' && <button className="button button--primary admin-test-create" onClick={openCreate}><Plus size={17} /> Crear perfil de prueba</button>}{error && !formOpen && <p className="form-error" role="alert">{error}</p>}{scope === 'real' ? realBlock : loading ? <Loading /> : users.length ? <><div className="admin-test-browser"><label className="admin-test-search"><Search size={17} aria-hidden="true" /><input value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setPage(1) }} placeholder="Nombre, correo o ciudad" aria-label="Buscar usuarios de prueba" /><span>{filteredUsers.length}</span></label><div className="admin-test-filters" role="group" aria-label="Filtrar perfiles por tipo">{([['all', 'Todos'], ['woman', 'Mujeres'], ['man', 'Hombres']] as const).map(([filter, label]) => <button className={roleFilter === filter ? 'admin-test-filter is-active' : 'admin-test-filter'} type="button" key={filter} aria-pressed={roleFilter === filter} onClick={() => { setRoleFilter(filter); setPage(1) }}>{label}<span>{roleCounts[filter]}</span></button>)}</div></div>{visibleUsers.length ? <div className="admin-test-list">{visibleUsers.map((user) => { const firstPhoto = user.photos?.[0]; return <article className="admin-test-user" key={user.id}><div className="admin-test-user__top"><div className="admin-test-user__avatar">{firstPhoto ? <img src={firstPhoto.url} alt={`Foto de ${user.name}`} /> : <UserRound size={22} aria-hidden="true" />}<span>{user.photos?.length ?? 0} fotos</span></div><div className="admin-test-user__identity"><b>{user.name}, {user.age}</b><small>{user.email}</small><small>{user.city}</small><div className="admin-test-user__badges"><span className="admin-test-user__role">{user.role === 'man' ? 'Hombre' : 'Mujer'}</span><span className={user.status === 'suspended' ? 'status' : 'status status--active'}>{user.status === 'suspended' ? 'Suspendida' : 'Activa'}</span>{user.qaPremium && <span className="admin-test-user__premium"><Crown size={11} /> Premium</span>}</div></div><div className="admin-test-user__actions">{onOpenMessages && <button type="button" className="outline-button" onClick={() => onOpenMessages(user)}><MessageSquare size={14} /> Mensajes</button>}<button type="button" className={user.qaPremium ? 'outline-button admin-premium-toggle is-on' : 'outline-button admin-premium-toggle'} aria-pressed={Boolean(user.qaPremium)} disabled={premiumBusy !== ''} onClick={() => void togglePremium(user)}><Crown size={14} /> {premiumBusy === user.id ? 'Guardando…' : user.qaPremium ? 'Premium activo' : 'Dar Premium'}</button><button type="button" className="outline-button" onClick={() => openEdit(user)} aria-label={`Editar a ${user.name}`}><Pencil size={14} /> Editar</button></div></div></article> })}</div> : <div className="admin-test-empty"><UserRound size={22} /><b>No hay perfiles con esos filtros</b><span>Prueba otra búsqueda o cambia el tipo de perfil.</span><button className="outline-button" onClick={() => { setSearchQuery(''); setRoleFilter('all'); setPage(1) }}>Limpiar filtros</button></div>}{filteredUsers.length > 0 && <div className="admin-test-pagination"><span>{pageStart + 1}–{Math.min(pageStart + pageSize, filteredUsers.length)} de {filteredUsers.length} perfiles</span><div><button type="button" className="admin-test-page-button" aria-label="Página anterior" disabled={currentPage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}><ArrowLeft size={16} /></button><b>Página {currentPage} de {pageCount}</b><button type="button" className="admin-test-page-button" aria-label="Página siguiente" disabled={currentPage >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}><ArrowRight size={16} /></button></div></div>}</> : <p className="chat-empty">No hay perfiles de prueba todavía. Crea el primero aquí.</p>}</section>
 }
 
 type AdminUserDetailData = {
@@ -1769,7 +1807,7 @@ function AdminUserDetail({ userId, onClose, onChanged }: { userId: string; onClo
 
 function Admin({ onExit }: { onExit: () => void }) {
   type AdminTab = 'overview' | 'users' | 'qa' | 'reports' | 'moderation' | 'gifts' | 'support'
-  type AdminOverview = { total: number; realTotal: number; active: number; activeReal: number; activeQa: number; qaTotal: number; suspended: number; suspendedReal: number; conversationsActive: number; pendingPhotos?: number; openReports?: number; urgentReports?: number; safetyNotificationsConfigured?: boolean; giftsSent30d?: number; giftCategories?: number; newReal30d?: number; likes30d?: number; matchesTotal?: number; pushDevices?: number; pushConfigured?: boolean }
+  type AdminOverview = { total: number; realTotal: number; active: number; activeReal: number; activeQa: number; qaTotal: number; suspended: number; suspendedReal: number; conversationsActive: number; pendingPhotos?: number; openReports?: number; urgentReports?: number; safetyNotificationsConfigured?: boolean; messaging?: MessagingSummary; giftsSent30d?: number; giftCategories?: number; newReal30d?: number; likes30d?: number; matchesTotal?: number; pushDevices?: number; pushConfigured?: boolean }
   type AdminUserRow = BackendUser & { photoCount?: number; approvedPhotoCount?: number }
   type AdminPhoto = { id: string; position: number; url: string; moderationStatus?: string; moderationReason?: string | null; owner: { id: string; name: string; age: number; city: string; email: string } | null }
   type AdminModerationCounts = { pending: number; review: number; processing: number }
@@ -1786,7 +1824,9 @@ function Admin({ onExit }: { onExit: () => void }) {
   const [detailUserId, setDetailUserId] = useState<string | null>(null)
   const [userTotal, setUserTotal] = useState(0)
   const [query, setQuery] = useState('')
-  const [qaViewingUser, setQaViewingUser] = useState<BackendUser | null>(null)
+  const [messagingIntent, setMessagingIntent] = useState<MessagingIntent>(null)
+  const [messagingSummary, setMessagingSummary] = useState<MessagingSummary | null>(null)
+  const clearMessagingIntent = useCallback(() => setMessagingIntent(null), [])
 
   const [pendingPhotos, setPendingPhotos] = useState<AdminPhoto[]>([])
   const [moderationCounts, setModerationCounts] = useState<AdminModerationCounts>({ pending: 0, review: 0, processing: 0 })
@@ -1841,6 +1881,12 @@ function Admin({ onExit }: { onExit: () => void }) {
   }, [admin, tab])
 
   useEffect(() => {
+    if (!admin) return
+    const timer = window.setInterval(() => { void apiRequest<{ data: AdminOverview }>('/api/admin/overview').then((response) => setOverview(response.data)).catch(() => undefined) }, 30_000)
+    return () => window.clearInterval(timer)
+  }, [admin])
+
+  useEffect(() => {
     if (admin && tab === 'moderation' && !moderationPolicyAcknowledged) setModerationPolicyOpen(true)
   }, [admin, moderationPolicyAcknowledged, tab])
 
@@ -1888,9 +1934,10 @@ function Admin({ onExit }: { onExit: () => void }) {
     await loadUsers({ scope: userScope, q: value, page: 1 })
   }
 
-  const tabButton = (value: AdminTab, label: string, icon: typeof Sparkles) => { const Icon = icon; return <button className={tab === value ? 'admin-tab is-active' : 'admin-tab'} onClick={() => setTab(value)} key={value}><Icon size={18} /><span>{label}</span></button> }
+  const tabButton = (value: AdminTab, label: string, icon: typeof Sparkles, badge = 0) => { const Icon = icon; return <button className={tab === value ? 'admin-tab is-active' : 'admin-tab'} onClick={() => setTab(value)} key={value}><Icon size={18} /><span>{label}</span>{badge > 0 && <b className="admin-tab__badge">{badge > 99 ? '99+' : badge}</b>}</button> }
+  const messaging = messagingSummary ?? overview?.messaging ?? null
+  const messagingBadge = (messaging?.support.unread ?? 0) + (messaging?.qa.unread ?? 0)
 
-  if (qaViewingUser) return <main className="admin-app"><header className="admin-app__header"><div className="admin-app__brand"><Brand compact /><span>Vista de cuenta QA</span></div><button className="icon-button" onClick={() => setQaViewingUser(null)} aria-label="Volver al panel"><X size={17} /></button></header><section className="admin-app__content"><AdminQaViewer userId={qaViewingUser.id} onBack={() => setQaViewingUser(null)} /></section></main>
 
   if (!admin) return <main className="admin-app admin-app--login"><div className="admin-login-brand"><Brand compact /></div><form className="admin-login-card" onSubmit={login}><span className="eyebrow"><ShieldCheck size={14} /> Área privada</span><h1>Administración</h1><p>Gestiona usuarios y soporte desde un solo lugar.</p><label className="field-label">Correo<input className="text-input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" /></label><label className="field-label">Contraseña<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" /></label>{error && <p className="form-error">{error}</p>}<button className="button button--primary button--wide" type="submit">Entrar al panel <ArrowRight size={18} /></button></form></main>
 
@@ -1902,7 +1949,7 @@ function Admin({ onExit }: { onExit: () => void }) {
        ['Suspendidos', overview?.suspendedReal ?? 0, X, 'rose', 'users'],
        ['Matches', overview?.matchesTotal ?? 0, Heart, 'rose', 'users'],
        ['Me gusta (30 días)', overview?.likes30d ?? 0, Heart, 'gold', 'users'],
-       ['Conversaciones', overview?.conversationsActive ?? 0, MessageSquare, 'lilac', 'support'],
+       ['Soporte sin responder', overview?.messaging?.support.unanswered ?? 0, MessageSquare, 'lilac', 'support'],
        ['Denuncias activas', overview?.openReports ?? 0, Flag, (overview?.urgentReports ?? 0) > 0 ? 'rose' : 'gold', 'reports'],
        ['Fotos por moderar', overview?.pendingPhotos ?? 0, ImagePlus, 'gold', 'moderation'],
        ['QA', overview?.qaTotal ?? 0, ImagePlus, 'sky', 'qa'],
@@ -1910,7 +1957,7 @@ function Admin({ onExit }: { onExit: () => void }) {
       ['Denuncias', (overview?.urgentReports ?? 0) > 0 ? `${overview?.urgentReports} urgentes de seguridad infantil · ${overview?.openReports ?? 0} activas` : `${overview?.openReports ?? 0} denuncias activas por revisar`, Flag, 'reports'],
       ['Moderación de fotos', `${overview?.pendingPhotos ?? 0} fotos pendientes`, ShieldCheck, 'moderation'],
       ['Regalos', 'Crea categorías y administra el catálogo', Gift, 'gifts'],
-      ['Soporte', 'Responde los mensajes de los usuarios', MessageSquare, 'support'],
+      ['Mensajes', `${overview?.messaging?.support.unread ?? 0} sin leer en Soporte técnico · ${overview?.messaging?.qa.unread ?? 0} en perfiles de prueba`, MessageSquare, 'support'],
       ['Notificaciones push', overview?.pushConfigured ? `Firebase conectado · ${overview?.pushDevices ?? 0} dispositivos` : `Falta la cuenta de servicio de Firebase · ${overview?.pushDevices ?? 0} dispositivos`, Send, 'overview'],
     ] as const).map(([label, detail, Icon, target]) => <button type="button" className="admin-action-row" key={label} onClick={() => setTab(target)}><span className="admin-action-row__icon"><Icon size={18} /></span><span><b>{label}</b><small>{detail}</small></span><ChevronRight size={18} /></button>)}</div></section>}
      {tab === 'users' && <section className="admin-panel admin-users-panel"><div className="admin-panel-heading"><div><span className="eyebrow"><UserRound size={13} /> Comunidad</span><h2>Usuarios</h2></div><span className="admin-count">{userTotal}</span></div>
@@ -1921,12 +1968,12 @@ function Admin({ onExit }: { onExit: () => void }) {
        {!usersLoading && users.length === 0 && <p className="admin-detail__empty">No hay usuarios con ese filtro.</p>}
        {usersLoading ? <Loading /> : users.length < userTotal && <button className="outline-button" onClick={() => void loadUsers({ scope: userScope, q: query, page: userPage + 1 })}>Cargar más ({userTotal - users.length} restantes)</button>}
      </section>}
-     {tab === 'qa' && <AdminTestUsers onOpenMessages={(user) => setQaViewingUser(user)} />}
+     {tab === 'qa' && <AdminTestUsers onOpenMessages={(user) => { setMessagingIntent({ qaId: user.id }); setTab('support') }} onWriteToReal={(person) => { setMessagingIntent({ target: person }); setTab('support') }} onOpenUser={(userId) => setDetailUserId(userId)} />}
      {tab === 'moderation' && <section className="admin-panel admin-moderation-panel"><button type="button" className="admin-action-row" onClick={() => setTab('reports')}><span className="admin-action-row__icon"><Flag size={18} /></span><span><b>Denuncias de usuarios</b><small>{overview?.openReports ?? 0} activas · se revisan en la pestaña Denuncias</small></span><ChevronRight size={18} /></button>{error && <p className="form-error">{error}</p>}<div className="admin-panel-heading"><div><span className="eyebrow"><ImagePlus size={13} /> Fotos</span><h2>Fotos marcadas</h2></div><div className="admin-moderation-heading-actions"><span className="admin-count">{moderationCounts.pending + moderationCounts.review + moderationCounts.processing}</span><button type="button" className="outline-button" onClick={() => void analyzePhotos()} disabled={analyzingPhotos || moderationCounts.pending + moderationCounts.review + moderationCounts.processing === 0}>{analyzingPhotos ? 'Analizando…' : moderationCounts.pending ? 'Analizar hasta 100' : moderationCounts.review ? 'Reanalizar hasta 100' : 'Sin fotos nuevas'}</button></div></div>{moderationNotice && <p className="success-note">{moderationNotice}</p>}<p className="admin-test-intro">{moderationCounts.pending ? `Hay ${moderationCounts.pending} fotos nuevas para analizar. El lote admite hasta 100.` : moderationCounts.review ? `Hay ${moderationCounts.review} fotos en revisión. Puedes volver a analizarlas; seguirán esperando aprobación o rechazo manual.` : 'No hay fotos nuevas ni fotos en revisión.'} Las fotos rechazadas se eliminan del perfil y del almacenamiento.</p><div className="admin-photo-grid">{pendingPhotos.length ? pendingPhotos.map((photo) => <div className="admin-photo-card" key={photo.id}><img src={photo.url} alt={`Foto de ${photo.owner?.name ?? 'usuario'}`} /><small>{photo.owner ? `${photo.owner.name}, ${photo.owner.age} · ${photo.owner.city}` : 'Usuario eliminado'}</small>{photo.moderationReason && <small>{photo.moderationReason}</small>}<div className="admin-actions"><button className="outline-button admin-approve-button" onClick={() => void moderate(`/api/admin/photos/${photo.id}/approve`)}><Check size={14} /> Aprobar imagen</button><button className="outline-button admin-reject-button" onClick={() => void moderate(`/api/admin/photos/${photo.id}/reject`, '¿Rechazar y eliminar esta imagen? Esta acción también la retira del almacenamiento.') }><Trash2 size={14} /> Rechazar imagen</button></div></div>) : <p className="chat-empty">No hay fotos pendientes.</p>}</div></section>}
      {tab === 'reports' && <AdminSafetyReports onOpenUser={(userId) => setDetailUserId(userId)} onCountsChanged={() => { void apiRequest<{ data: AdminOverview }>('/api/admin/overview').then((response) => setOverview(response.data)).catch(() => undefined) }} />}
     {tab === 'gifts' && <AdminGifts />}
-     {tab === 'support' && <AdminInbox onOpenQa={(user) => setQaViewingUser(user)} />}
-   </section>{detailUserId && <AdminUserDetail userId={detailUserId} onClose={() => setDetailUserId(null)} onChanged={() => { void loadUsers({ scope: userScope, q: query, page: 1 }); void apiRequest<{ data: AdminOverview }>('/api/admin/overview').then((response) => setOverview(response.data)).catch(() => undefined) }} />}{moderationPolicyOpen && <ModerationPolicyModal onClose={() => { setModerationPolicyOpen(false); setModerationPolicyAcknowledged(true) }} />}<nav className="admin-tabs" aria-label="Navegación administrativa">{tabButton('overview', 'Inicio', Sparkles)}{tabButton('users', 'Usuarios', UserRound)}{tabButton('qa', 'QA', ImagePlus)}{tabButton('reports', 'Denuncias', Flag)}{tabButton('moderation', 'Fotos', ShieldCheck)}{tabButton('gifts', 'Regalos', Gift)}{tabButton('support', 'Soporte', MessageSquare)}</nav></main>
+     {tab === 'support' && <AdminMessaging intent={messagingIntent} onIntentConsumed={clearMessagingIntent} onOpenUser={(userId) => setDetailUserId(userId)} onSummary={setMessagingSummary} />}
+   </section>{detailUserId && <AdminUserDetail userId={detailUserId} onClose={() => setDetailUserId(null)} onChanged={() => { void loadUsers({ scope: userScope, q: query, page: 1 }); void apiRequest<{ data: AdminOverview }>('/api/admin/overview').then((response) => setOverview(response.data)).catch(() => undefined) }} />}{moderationPolicyOpen && <ModerationPolicyModal onClose={() => { setModerationPolicyOpen(false); setModerationPolicyAcknowledged(true) }} />}<nav className="admin-tabs" aria-label="Navegación administrativa">{tabButton('overview', 'Inicio', Sparkles)}{tabButton('users', 'Usuarios', UserRound)}{tabButton('qa', 'QA', ImagePlus)}{tabButton('reports', 'Denuncias', Flag, overview?.urgentReports ?? 0)}{tabButton('moderation', 'Fotos', ShieldCheck)}{tabButton('gifts', 'Regalos', Gift)}{tabButton('support', 'Mensajes', MessageSquare, messagingBadge)}</nav></main>
 }
 
 function ModerationPolicyModal({ onClose }: { onClose: () => void }) {

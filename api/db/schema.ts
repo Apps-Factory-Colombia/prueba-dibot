@@ -36,6 +36,8 @@ export const users = sqliteTable('users', {
   economicActivity: text('economic_activity'),
   status: text('status').notNull().default('pending_payment'),
   isTestAccount: integer('is_test_account', { mode: 'boolean' }).notNull().default(false),
+  /** Premium de prueba: el administrador lo activa en cuentas QA para usar regalos, chat y contacto sin pagar. */
+  qaPremium: integer('qa_premium', { mode: 'boolean' }).notNull().default(false),
   plan: text('plan'),
   weeklyAccessUntil: integer('weekly_access_until', { mode: 'timestamp_ms' }),
   weeklyAccessTestUntil: integer('weekly_access_test_until', { mode: 'timestamp_ms' }),
@@ -305,3 +307,10 @@ export const pushTokens = sqliteTable('push_tokens', {
   tokenUnique: uniqueIndex('push_tokens_token_unique').on(table.token),
   userIndex: index('push_tokens_user_idx').on(table.userId),
 }))
+
+/** Lectura del administrador por hilo: `support:<userId>` (Soporte técnico) o `match:<matchId>` (perfiles de prueba). */
+export const adminThreadReads = sqliteTable('admin_thread_reads', {
+  threadKey: text('thread_key').primaryKey(),
+  lastReadAt: integer('last_read_at', { mode: 'timestamp_ms' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+})

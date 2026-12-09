@@ -2,6 +2,16 @@
 
 Estado compacto de la última operación válida. Dibot debe actualizarlo al terminar un create/update.
 
+## Bandeja admin dividida, QA Premium, semanal recurrente, teléfonos partidos y scroll en tablet (2026-12-09)
+
+- **Paquete semanal $49 recurrente**: Checkout del semanal ahora es `mode: subscription` con precio en línea `recurring: week` (los Price IDs semanales de Stripe eran de pago único y ya no se usan). `invoice.paid` renueva 7 días (`grantWeeklyAccess`), `invoice.payment_failed` y la cancelación dejan la cuenta en `pending_payment`. Sesiones antiguas en modo `payment` siguen aceptándose. Textos de oferta, plan y términos actualizados. Quien pagó antes con pago único no se renueva solo: al vencer verá la oferta recurrente.
+- **Teléfonos partidos**: `api/contact-guard.ts` detecta mensajes seguidos del mismo remitente que solo contienen números (o números escritos) y suman 8+ dígitos en 30 min. Se bloquea el envío sin Premium (402) y se ocultan esos mensajes a quien no es Premium.
+- **Premium de prueba**: columna `users.qa_premium` (migración 0018). Las cuentas QA con Premium de prueba envían regalos, chatean sin límite y comparten contacto sin pagar; activarlo también las activa. Toggle por cuenta y masivo (por rol) en QA y en Mensajes.
+- **Bandeja administrativa** (`api/admin-messaging.ts`, `src/components/app/AdminMessaging.tsx`, reemplaza a `AdminInbox.tsx`): dos buzones con contadores propios. *Soporte técnico* (Sin responder / No leídos / Todos, responder como Soporte Sugar con aviso push, escribir a cualquier usuario). *Perfiles de prueba* (lista QA con no leídos, "Actuando como" el perfil, conversaciones, responder, Nuevo mensaje a usuarios reales o QA del otro rol: crea solicitud de chat o match directo si ya hubo me gusta, con aviso). Lecturas por hilo en `admin_thread_reads`. Consultas agregadas (0,2–0,5 s) y caché de URLs firmadas de fotos. La navegación conserva perfil, filtros y búsqueda al volver.
+- **Pestaña QA**: selector De prueba / Reales (usuarios reales por rol con "Escribir desde QA" y "Ficha"); filtros conservados al ir y volver de Mensajes.
+- **Scroll Matches/Chats**: `.matches-body` y `.chat-sections` pasan de grid a flex con altura acotada; antes el grid comprimía las tarjetas con `overflow: hidden` y ocultaba filas en tablet. Verificado con gestos táctiles en 820×1180, 1180×820 y 390×844.
+- **Android**: versionCode 9, versionName 1.8.
+
 ## Denuncias y estándares de seguridad infantil para Google Play (2026-12-08)
 
 - **Motivo**: rechazo de Google Play por la política de estándares de seguridad infantil (EASI/CSAE).
