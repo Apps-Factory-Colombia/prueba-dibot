@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="Foto de perfil">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EDE6FB"/>
+      <stop offset="1" stop-color="#F9E3EC"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" fill="url(#bg)"/>
+  <circle cx="100" cy="80" r="34" fill="#B9A6E8"/>
+  <path d="M40 200c6-46 32-68 60-68s54 22 60 68z" fill="#B9A6E8"/>
+</svg>

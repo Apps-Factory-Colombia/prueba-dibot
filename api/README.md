@@ -15,6 +15,8 @@ Las apps generadas usan esta capa server-side para persistencia. El navegador nu
 
 La creación necesita `TURSO_PLATFORM_API_TOKEN`, `TURSO_ORG_SLUG`, `TURSO_GROUP` y `TURSO_DATABASE_NAME`. La conexión runtime usa `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` y `TURSO_DATABASE_ID`.
 
+La moderación de imágenes usa `OPENAI_API_KEY` únicamente en el servidor y permite configurar el modelo con `OPENAI_MODERATION_MODEL`. Si la clave no está configurada o el proveedor no responde, la foto queda en revisión y no se publica en cuentas reales.
+
 `TURSO_PLATFORM_API_TOKEN` es el único token válido para consultar la organización y crear bases. `TURSO_AUTH_TOKEN` es únicamente el token de conexión de una base concreta.
 
 ## Storage de archivos e imágenes

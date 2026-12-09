@@ -3,21 +3,25 @@ import { randomUUID } from 'node:crypto'
 import { hashPassword } from '../api/auth/password.ts'
 import { db } from '../api/db/client.ts'
 import { matches, messages, swipes, userPhotos, users } from '../api/db/schema.ts'
-import { storage } from '../api/storage/index.ts'
 
 type DemoProfile = {
   id: string
   email: string
-  role: 'sugar-daddy' | 'sugar-baby'
+  role: 'man' | 'woman'
   name: string
   age: number
   city: string
   bio: string
   occupation?: string
   salary?: string
-  economicActivity?: string
-  plan: string
   photos: string[]
+}
+
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Los perfiles de ejemplo nunca se pueden cargar en producción.')
+}
+if (process.env.DIBOT_LOCAL_DEMO !== '1' || !/^file:/i.test(process.env.TURSO_DATABASE_URL ?? '')) {
+  throw new Error('Los perfiles de ejemplo solo se pueden cargar en una base SQLite local con DIBOT_LOCAL_DEMO=1.')
 }
 
 function requireDemoPassword(): string {
@@ -28,51 +32,73 @@ function requireDemoPassword(): string {
   return password
 }
 const demoPassword = requireDemoPassword()
-if (process.env.NODE_ENV === 'production' && process.env.DEMO_SEED_ALLOW_PRODUCTION !== '1') {
-  throw new Error('La carga de perfiles demo está bloqueada en producción. Usa staging o habilítala explícitamente si ya aprobaste ese cambio de datos.')
-}
 const now = new Date()
 
+const malePhotos = ['male-cdmx.jpg', 'male-gdl.jpg', 'male-mty.jpg', 'male-office.jpg', 'male-architect.jpg', 'male-hotel.jpg', 'male-finance.jpg', 'male-tech.jpg', 'male-bank-tijuana.jpg', 'male-energy-oaxaca.jpg', 'male-surgeon-queretaro.jpg']
+const femalePhotos = ['female-gdl.jpg', 'female-merida.jpg', 'female-puebla.jpg', 'female-student.jpg', 'female-designer.jpg', 'female-tourism.jpg', 'female-entrepreneur.jpg', 'female-hospitality.jpg', 'female-photographer.jpg', 'female-student-oaxaca.jpg', 'female-chef.jpg']
+const profilePhotos = (files: string[], index: number) => [0, 1, 2].map((offset) => `/profiles/${files[(index + offset) % files.length]}`)
 const demoProfiles: DemoProfile[] = [
-  { id: 'd0000000-0000-4000-8000-000000000001', email: 'alejandro.demo@example.com', role: 'sugar-daddy', name: 'Alejandro Ruiz', age: 42, city: 'Ciudad de México', bio: 'Empresario, viajero y amante de las buenas conversaciones.', occupation: 'Empresario', salary: '$120,000 MXN', economicActivity: 'Inversiones y negocios de tecnología.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000002', email: 'ricardo.demo@example.com', role: 'sugar-daddy', name: 'Ricardo Mendoza', age: 51, city: 'Monterrey', bio: 'Me gusta compartir experiencias, conocer lugares y apoyar proyectos.', occupation: 'Director financiero', salary: '$180,000 MXN', economicActivity: 'Consultoría financiera e inversiones.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1519345182560-3f2917c472ef?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000003', email: 'mateo.demo@example.com', role: 'sugar-daddy', name: 'Mateo Salazar', age: 36, city: 'Guadalajara', bio: 'Tecnología, gastronomía y planes espontáneos.', occupation: 'Fundador de startup', salary: '$95,000 MXN', economicActivity: 'Desarrollo de software y comercio digital.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000004', email: 'daniel.demo@example.com', role: 'sugar-daddy', name: 'Daniel Torres', age: 29, city: 'Cancún', bio: 'Vivo cerca del mar y disfruto viajar con buena compañía.', occupation: 'Director de marketing', salary: '$72,000 MXN', economicActivity: 'Marketing turístico y experiencias de viaje.', plan: 'test_launch_49_mxn', photos: ['https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1519345182560-3f2917c472ef?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000005', email: 'valentina.demo@example.com', role: 'sugar-baby', name: 'Valentina Herrera', age: 27, city: 'Ciudad de México', bio: 'Creativa, curiosa y siempre lista para descubrir algo nuevo.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1488426862026-3ee34a7d66df?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000006', email: 'sofia.demo@example.com', role: 'sugar-baby', name: 'Sofía Ramírez', age: 31, city: 'Puebla', bio: 'Disfruto el arte, los viajes y las conexiones auténticas.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1531123897727-8f129e1688ce?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000007', email: 'lucas.demo@example.com', role: 'sugar-daddy', name: 'Lucas Navarro', age: 39, city: 'Querétaro', bio: 'Me apasionan los viajes, el vino y las conversaciones que dejan algo.', occupation: 'Director comercial', salary: '$110,000 MXN', economicActivity: 'Comercio internacional y consultoría.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000008', email: 'sebastian.demo@example.com', role: 'sugar-daddy', name: 'Sebastián León', age: 34, city: 'Mérida', bio: 'Arquitectura, música y escapadas de fin de semana.', occupation: 'Arquitecto', salary: '$88,000 MXN', economicActivity: 'Diseño y desarrollo inmobiliario.', plan: 'test_launch_49_mxn', photos: ['https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000009', email: 'andres.demo@example.com', role: 'sugar-daddy', name: 'Andrés Castillo', age: 47, city: 'León', bio: 'Disfruto crear experiencias y compartir buenos momentos.', occupation: 'Empresario', salary: '$155,000 MXN', economicActivity: 'Manufactura y negocios familiares.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000010', email: 'jorge.demo@example.com', role: 'sugar-daddy', name: 'Jorge Villalba', age: 43, city: 'Tijuana', bio: 'Tecnología, cocina y una buena playlist para cada ocasión.', occupation: 'Inversionista', salary: '$132,000 MXN', economicActivity: 'Tecnología y capital privado.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000011', email: 'emiliano.demo@example.com', role: 'sugar-daddy', name: 'Emiliano Cruz', age: 32, city: 'Oaxaca', bio: 'Viajar ligero, comer rico y conocer personas interesantes.', occupation: 'Chef ejecutivo', salary: '$76,000 MXN', economicActivity: 'Restaurantes y experiencias gastronómicas.', plan: 'test_launch_49_mxn', photos: ['https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000012', email: 'roberto.demo@example.com', role: 'sugar-daddy', name: 'Roberto Fuentes', age: 55, city: 'Puebla', bio: 'Arte, bienestar y planes tranquilos con excelente compañía.', occupation: 'Consultor', salary: '$165,000 MXN', economicActivity: 'Consultoría estratégica.', plan: 'free_35_plus', photos: ['https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000013', email: 'camila.demo@example.com', role: 'sugar-baby', name: 'Camila Ortega', age: 26, city: 'Guadalajara', bio: 'Diseñadora, curiosa y fan de los viajes con propósito.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000014', email: 'renata.demo@example.com', role: 'sugar-baby', name: 'Renata Silva', age: 30, city: 'Monterrey', bio: 'Me encantan la moda, la fotografía y descubrir restaurantes.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1488426862026-3ee34a7d66df?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000015', email: 'isabela.demo@example.com', role: 'sugar-baby', name: 'Isabela Torres', age: 28, city: 'Cancún', bio: 'Playa, arte y una conexión que se sienta genuina.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1531123897727-8f129e1688ce?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000016', email: 'natalia.demo@example.com', role: 'sugar-baby', name: 'Natalia Gómez', age: 33, city: 'Mérida', bio: 'Amo la música en vivo, los libros y los viajes espontáneos.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1488426862026-3ee34a7d66df?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000017', email: 'paula.demo@example.com', role: 'sugar-baby', name: 'Paula Mendoza', age: 25, city: 'Querétaro', bio: 'Emprendedora, alegre y siempre lista para una nueva aventura.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=900&q=82'] },
-  { id: 'd0000000-0000-4000-8000-000000000018', email: 'elena.demo@example.com', role: 'sugar-baby', name: 'Elena Ríos', age: 35, city: 'Tijuana', bio: 'Cultura, bienestar y conexiones con intención.', plan: 'community_demo', photos: ['https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1531123897727-8f129e1688ce?auto=format&fit=crop&w=900&q=82', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=900&q=82'] },
+  ...[
+    ['Alejandro Ruiz', 52, 'Ciudad de México', 'Director general', '$800,000 MXN mensuales', 'Disfruto viajar, conversar y descubrir nuevos restaurantes.'],
+    ['Ricardo Mendoza', 58, 'Guadalajara', 'Socio de firma de arquitectura', '$420,000 MXN mensuales', 'Me interesan el diseño, el arte y las escapadas de fin de semana.'],
+    ['Mateo Salazar', 47, 'Monterrey', 'Fundador de empresa tecnológica', '$360,000 MXN mensuales', 'Tecnología, gastronomía y conversaciones con sentido del humor.'],
+    ['Daniel Torres', 63, 'Puebla', 'Director de operaciones', '$275,000 MXN mensuales', 'Busco compartir buenos momentos y conocer lugares tranquilos.'],
+    ['Lucas Navarro', 49, 'Querétaro', 'Director comercial', '$510,000 MXN mensuales', 'Vino, viajes y una buena conversación siempre son un gran plan.'],
+    ['Sebastián León', 55, 'Mérida', 'Director de hotelería', '$220,000 MXN mensuales', 'Me encanta la arquitectura, la música y conocer gente auténtica.'],
+    ['Andrés Castillo', 61, 'León', 'Director financiero', '$680,000 MXN mensuales', 'Disfruto el bienestar, el arte y los planes sin prisa.'],
+    ['Jorge Villalba', 45, 'Tijuana', 'Empresario del sector industrial', '$160,000 MXN mensuales', 'Cocina, buena música y una charla interesante.'],
+    ['Emiliano Cruz', 54, 'Oaxaca', 'Director de inversiones', '$590,000 MXN mensuales', 'Me gustan los viajes culturales y descubrir la cocina local.'],
+    ['Roberto Fuentes', 60, 'Cancún', 'Director de desarrollo inmobiliario', '$310,000 MXN mensuales', 'Mar, libros y experiencias nuevas en buena compañía.'],
+  ].map(([name, age, city, occupation, salary, bio], index) => ({
+    id: `d0000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    email: `${['alejandro', 'ricardo', 'mateo', 'daniel', 'lucas', 'sebastian', 'andres', 'jorge', 'emiliano', 'roberto'][index]}.demo@example.com`,
+    role: 'man' as const, name: String(name), age: Number(age), city: String(city), occupation: String(occupation), salary: String(salary), bio: String(bio), photos: profilePhotos(malePhotos, index),
+  })),
+  ...[
+    ['Valentina Herrera', 27, 'Ciudad de México', 'Creativa, curiosa y siempre lista para descubrir algo nuevo.'],
+    ['Sofía Ramírez', 22, 'Puebla', 'Disfruto el arte, los viajes y las conexiones auténticas.'],
+    ['Camila Ortega', 26, 'Guadalajara', 'Diseñadora, curiosa y fan de los viajes con propósito.'],
+    ['Renata Silva', 30, 'Monterrey', 'Me encantan la moda, la fotografía y descubrir restaurantes.'],
+    ['Isabela Torres', 24, 'Cancún', 'Playa, arte y una conexión que se sienta genuina.'],
+    ['Natalia Gómez', 28, 'Mérida', 'Amo la música en vivo, los libros y los viajes espontáneos.'],
+    ['Paula Mendoza', 21, 'Querétaro', 'Alegre y siempre lista para una nueva aventura.'],
+    ['Elena Ríos', 29, 'Tijuana', 'Cultura, bienestar y conexiones con intención.'],
+    ['Mariana Vega', 19, 'Oaxaca', 'Me inspiran la fotografía, los mercados y la cultura local.'],
+    ['Lucía Paredes', 25, 'León', 'Disfruto los cafés bonitos y conocer lugares nuevos.'],
+    ['Daniela Flores', 23, 'San Luis Potosí', 'Me gustan los museos, la cocina mexicana y los paseos al aire libre.'],
+    ['Regina Castillo', 28, 'Chihuahua', 'Disfruto aprender cosas nuevas y conocer rincones de México.'],
+    ['Abril Navarro', 20, 'Veracruz', 'Amo el mar, la música y las tardes entre amigos.'],
+    ['Fernanda Luna', 30, 'Morelia', 'Me interesan la arquitectura, el café y las buenas conversaciones.'],
+    ['Ximena Reyes', 18, 'Aguascalientes', 'Estudio y disfruto la fotografía y los planes tranquilos.'],
+    ['Mía Campos', 24, 'Mazatlán', 'Me encantan la playa, el baile y probar comida local.'],
+    ['Carolina Méndez', 27, 'Toluca', 'Disfruto los libros, el senderismo y viajar por carretera.'],
+    ['Jimena Salas', 22, 'Tuxtla Gutiérrez', 'Me inspiran la naturaleza, la cultura y las nuevas experiencias.'],
+    ['Alma Vázquez', 26, 'Hermosillo', 'Amo cocinar, escuchar música y descubrir cafeterías.'],
+    ['Zoe Delgado', 19, 'Culiacán', 'Estudio diseño y siempre busco ideas creativas.'],
+  ].map(([name, age, city, bio], index) => ({
+    id: `d0000000-0000-4000-8000-${String(index + 11).padStart(12, '0')}`,
+    email: `${['valentina', 'sofia', 'camila', 'renata', 'isabela', 'natalia', 'paula', 'elena', 'mariana', 'lucia', 'daniela', 'regina', 'abril', 'fernanda', 'ximena', 'mia', 'carolina', 'jimena', 'alma', 'zoe'][index]}.demo@example.com`,
+    role: 'woman' as const, name: String(name), age: Number(age), city: String(city), bio: String(bio), photos: profilePhotos(femalePhotos, index),
+  })),
 ]
-
 async function ensureUser(profile: DemoProfile) {
   const existing = (await db.select().from(users).where(eq(users.email, profile.email)).limit(1))[0]
   if (existing) {
-    await db.update(users).set({ role: profile.role, profileIdentity: profile.role === 'sugar-daddy' ? 'man' : 'woman', name: profile.name, age: profile.age, city: profile.city, bio: profile.bio, occupation: profile.occupation ?? null, salary: profile.salary ?? null, economicActivity: profile.economicActivity ?? null, status: 'active', plan: profile.plan, paidAt: now, updatedAt: now }).where(eq(users.id, existing.id))
+    await db.update(users).set({ role: profile.role, profileIdentity: profile.role, name: profile.name, age: profile.age, country: 'México', city: profile.city, bio: profile.bio, occupation: profile.occupation ?? null, salary: profile.salary ?? null, status: 'active', plan: profile.role === 'man' ? 'free_35_plus' : null, updatedAt: now }).where(eq(users.id, existing.id))
     return (await db.select().from(users).where(eq(users.id, existing.id)).limit(1))[0]!
   }
   const passwordHash = await hashPassword(demoPassword)
-  await db.insert(users).values({ id: profile.id, email: profile.email, passwordHash, role: profile.role, profileIdentity: profile.role === 'sugar-daddy' ? 'man' : 'woman', name: profile.name, age: profile.age, city: profile.city, bio: profile.bio, occupation: profile.occupation ?? null, salary: profile.salary ?? null, economicActivity: profile.economicActivity ?? null, status: 'active', plan: profile.plan, createdAt: now, updatedAt: now, paidAt: now })
+  await db.insert(users).values({ id: profile.id, email: profile.email, passwordHash, role: profile.role, profileIdentity: profile.role, name: profile.name, age: profile.age, country: 'México', city: profile.city, bio: profile.bio, occupation: profile.occupation ?? null, salary: profile.salary ?? null, status: 'active', isTestAccount: true, plan: profile.role === 'man' ? 'free_35_plus' : null, createdAt: now, updatedAt: now })
   return (await db.select().from(users).where(eq(users.id, profile.id)).limit(1))[0]!
 }
 
 async function ensurePhotos(user: typeof users.$inferSelect, sourceUrls: string[]) {
   const current = await db.select().from(userPhotos).where(eq(userPhotos.userId, user.id)).orderBy(asc(userPhotos.position))
-  const alreadyMigrated = current.length === sourceUrls.length && current.every((photo, index) => photo.fileKey === sourceUrls[index])
+  const alreadyMigrated = current.length === sourceUrls.length && current.every((photo, index) => photo.fileKey === sourceUrls[index] && photo.approved)
   if (alreadyMigrated) return
-  await Promise.all(current.filter((photo) => !/^https?:\/\//i.test(photo.fileKey)).map((photo) => storage.delete(photo.fileKey).catch(() => undefined)))
   await db.delete(userPhotos).where(eq(userPhotos.userId, user.id))
   for (const [position, fileKey] of sourceUrls.entries()) {
-    await db.insert(userPhotos).values({ id: randomUUID(), userId: user.id, fileKey, position, createdAt: now })
+    await db.insert(userPhotos).values({ id: randomUUID(), userId: user.id, fileKey, position, approved: true, createdAt: now })
   }
 }
 
@@ -96,12 +122,13 @@ for (const profile of demoProfiles) {
 }
 
 await db.delete(messages).where(sql`${messages.id} like 'demo-message-%'`)
-const currentViewer = (await db.select().from(users).where(eq(users.email, 'qa-onboarding@example.com')).limit(1))[0] ?? seeded.find((user) => user.role === 'sugar-baby')!
-const demoMen = seeded.filter((user) => user.role === 'sugar-daddy')
+const currentViewer = (await db.select().from(users).where(eq(users.email, 'qa-onboarding@example.com')).limit(1))[0] ?? seeded.find((user) => user.role === 'woman')!
+const demoMen = seeded.filter((user) => user.role === 'man')
 const firstMatch = await ensureMatch(currentViewer.id, demoMen[0]!.id)
 await ensureMatch(currentViewer.id, demoMen[1]!.id)
 
-console.log(`[seed-demo] ${seeded.length} perfiles demo activos, 3 fotos por perfil y matches listos; no se insertaron mensajes.`)
+console.log(`[seed-demo] ${seeded.length} perfiles demo activos (${seeded.filter((user) => user.role === 'woman').length} mujeres y ${seeded.filter((user) => user.role === 'man').length} hombres), 3 fotos por perfil y matches listos; no se insertaron mensajes.`)
 const demoLogin = seeded.find((user) => user.email === 'valentina.demo@example.com')!
 console.log(`[seed-demo] Login demo: ${demoLogin.email}; contraseña configurada desde DEMO_SEED_PASSWORD.`)
 console.log(`[seed-demo] Match principal: ${firstMatch.id}`)
+

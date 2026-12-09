@@ -4,27 +4,38 @@ Este archivo es un contexto compacto y persistente para Dibot. Actualízalo cuan
 
 ## Identidad
 
-- Nombre: Sugar Daddy.
-- Tipo: aplicación móvil web de conexiones con membresía.
-- Audiencia: mujeres y hombres mayores de 18 años en Latinoamérica.
+- Nombre: Sugar.
+- Tipo: aplicación móvil web de citas entre adultos.
+- Audiencia: personas mayores de 18 años en México; Descubrir muestra perfiles de todas las ciudades, filtrando solo por género (el otro rol).
+- Modelo: hombres de 35 años o más acceden gratis; hombres menores de 35 y mujeres pueden ver hasta 10 perfiles/deslizar gratis antes de comprar un pase de 7 días por $49 MXN (pago único). Las cuentas sujetas al pase pueden abrir sus matches y enviar un primer mensaje normal; ese mensaje se entrega y ofrece el pase una sola vez. Después, el chat mantiene una acción fija para comprar sin volver a abrir el modal en cada intento. Se requiere Sugar Premium de $199 MXN al mes para regalos y compartir teléfonos. Stripe es el proveedor actual; los valores de regalos son referencias y no se cobran.
 
 ## Producto
 
-- Funciones principales: registro con rol, 3 fotos, perfiles, descubrimiento, likes, matches, chat, oferta MXN $49/$299, pago recurrente y soporte administrativo.
-- Flujos: bienvenida con frases comerciales → cuenta → perfil y 3 fotos → acceso limitado o membresía → descubrir → match → chat.
-- Rutas: `/`, `/admin`, `/api/auth/*`, `/api/profile`, `/api/profile/photos`, `/api/discover`, `/api/swipes`, `/api/matches`, `/api/matches/:id/messages`, `/api/billing/status`, `/api/billing/checkout`, `/api/webhooks/stripe`, `/api/admin/*`, `/api/support/*`.
-- Entidades Turso: `app_meta`, `users`, `registration_leads` (hashes de correo para registros abandonados), `user_photos`, `swipes`, `matches`, `messages`, `subscriptions`, `payment_events`, `notification_logs`, `support_messages`.
-- Roles y permisos: usuario mujer/hombre con límites según estado; administrador solo por `/admin`, sin enlace visible en navegación pública.
+- Funciones principales: registro de adultos, 3 fotos, descubrimiento con me gusta o pasar, matches, chat con controles de acceso, regalos simbólicos Premium, soporte y panel administrativo.
+- Flujos: bienvenida → correo, contraseña y aceptación de términos/privacidad → perfil → datos básicos con país México y selección de ciudad → confirmación expresa de mayoría de edad → 3 fotos → biografía → descubrir → match → chat. El registro incompleto se guarda como borrador cifrado con contraseña hasheada y se retoma al iniciar sesión.
+- Rutas de la app: `/`, `/terminos`, `/privacidad`, `/eliminar-cuenta`, `/child-safety` (estándares de seguridad infantil), `/admin`.
+- Rutas de la API: `/api/auth/*`, `/api/profile`, `/api/profile/photos`, `/api/discover`, `/api/swipes`, `/api/likes`, `/api/chat-requests`, `/api/notifications`, `/api/notifications/read`, `/api/push/tokens`, `/api/matches`, `/api/matches/:id/accept`, `/api/matches/:id/decline`, `/api/matches/:id/messages`, `/api/matches/:id/gifts`, `/api/gifts/*`, `/api/billing/*`, `/api/webhooks/stripe`, `/api/support/:id/messages`, `/api/safety-reports` (GET/POST), `/api/safety-reports/reasons`, `/api/reports` (compatibilidad), `/api/blocks`, `/api/admin/safety-reports` (+ `/:id`, `/:id/status`, `/:id/actions`, `/:id/notify`), `/api/admin/*` (incluye administración de cuentas y fotos de QA), `/api/storage/*`, `/api/health`, `/api/meta`, `/api/meta/mexican-cities`.
+- Entidades Turso: `app_meta`, `registration_leads` (borradores de registro), `users` (incluye `terms_accepted_at`, `weekly_access_until`, `premium_until` e `is_test_account`), `user_photos`, `swipes`, `matches`, `messages`, `support_messages`, `gift_categories`, `gift_catalog`, `subscriptions`, `payment_events`, `notification_logs`, `user_notifications` (avisos en la app), `push_tokens` (FCM), `blocks`, `safety_reports` (denuncias; reemplaza a `reports`, cuyas filas se copiaron) y `safety_report_events` (historial de revisión). `matches` tiene `status` (`mutual`, `request`, `declined`) y `requested_by`.
+- Roles: `man` y `woman` ven perfiles del otro rol. `admin` solo entra por `/admin`, sin enlace en la navegación pública.
+- Visibilidad: Descubrir muestra perfiles activos del otro género de cualquier ciudad, con tres fotos aprobadas. Las cuentas QA (incluidos los perfiles `*.demo@example.com`) pueden mostrar fotos pendientes, pero las fotos rechazadas nunca se publican. Cuando se acaban los perfiles nuevos, se reciclan al azar sin repetir de inmediato los recién vistos. Las mujeres ven el cargo y salario declarados en perfiles de hombres; los datos de cuenta permanecen privados.
+- Me gusta y solicitudes: cada me gusta sin match avisa a la otra persona ("Le gustas a X") en la app y por push. Matches muestra la sección **Les gustas** para responder. Tras dar me gusta, la app ofrece enviar un mensaje como **solicitud de chat**; quien la recibe puede aceptarla (se vuelve match), responderla (también la acepta) o ignorarla. Se aplican las mismas reglas de mensaje gratis y Premium.
+- Ciudad: catálogo completo de ciudades y estados de México, con alias (CDMX, GDL, MTY…) y opción de escribir una ciudad que no esté en la lista.
+- QA: `/admin` → **QA** lista solo las cuentas con `is_test_account = true`, permite crear perfiles activos con credenciales de prueba y cambiar sus tres fotos desde el catálogo `/profiles/`. La moderación sigue disponible de forma independiente.
 
 ## Integraciones
 
-- Turso: base persistente por app.
-- R2: fotos de perfil en el bucket privado dedicado `sugar-daddy-assets`, bajo el namespace `apps/sugar-daddy-e7954a7ca7`; el contrato admite local para desarrollo.
-- Auth: sesión HttpOnly firmada.
-- Pagos: Stripe Checkout server-side para suscripción mensual con tarjeta, MXN $49 de lanzamiento frente a $299 de referencia. El webhook Stripe firmado y procesado en backend es la única vía para activar o suspender el acceso; modo de prueba por defecto en desarrollo.
-- Correo: adaptador server-side configurable y deduplicación semanal en `notification_logs`.
+- Turso: base persistente. Los cambios de esquema van en migraciones no destructivas.
+- R2: fotos de perfil privadas, con URLs firmadas de una hora.
+- Auth: sesión en cookie HttpOnly y SameSite=Lax, firmada con `AUTH_SESSION_SECRET`.
+- Correo: solo avisos semanales de nuevos matches, mediante `EMAIL_API_URL`.
+- Push: `@capacitor/push-notifications` en Android con FCM HTTP v1. El servidor necesita `FIREBASE_SERVICE_ACCOUNT_JSON` (o `_BASE64`); Android necesita `android/app/google-services.json`.
+- Stripe Checkout diferencia navegador y Android: en Android abre Checkout en una pestaña segura y regresa por el esquema verificado por la app `sugar://payment/return`; en web conserva el regreso a la página del navegador.
 
 ## Reglas especiales
 
-- Aplicación mobile-first.
-- Datos reales, seed idempotente y acciones funcionales.
+- Mobile-first, con textos en español.
+- Los regalos son mensajes simbólicos entre matches adultos, voluntarios y sin intercambio por compañía, citas, contenido o servicios sexuales. El precio es referencial; no se cobran ni entregan bienes.
+- Registro: edad declarada de 18+ y confirmación expresa obligatoria en pantalla propia; no se verifica documento ni biometría.
+- Denuncias y bloqueos: Perfil → Seguridad y ayuda → **Reportar un problema** (formulario con motivos, incluida EASI, y descripción), denuncias desde perfiles (Descubrir) y chats (mensaje concreto + bloqueo), confirmación con referencia y **Mis denuncias**. EASI y posible menor se marcan urgentes y avisan por correo al responsable (`SAFETY_CONTACT_EMAIL`, envío con `AGENTMAIL_API_KEY`). `/admin` → **Denuncias** revisa, resuelve y modera. Estándares públicos: https://appsfactory.com.co/child-safety/sugar. Eliminación de cuenta y moderación de fotos están implementadas.
+- Moderación de fotos: las imágenes nuevas se clasifican desde el servidor con OpenAI Moderation API. Las imágenes permitidas se aprueban automáticamente; las marcadas quedan rechazadas o en revisión. El panel admin permite analizar hasta 100 fotos nuevas por lote y decidir manualmente **Aprobar imagen** o **Rechazar imagen**; rechazar elimina la foto del perfil y del storage.
+- Administración de mensajes: `/admin` tiene una bandeja unificada por usuario con no leídos, soporte y actividad de matches. Las cuentas QA pueden abrirse en una vista administrativa separada para inspeccionar sus conversaciones sin mezclar la sesión del usuario.

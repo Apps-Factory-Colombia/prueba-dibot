@@ -33,8 +33,7 @@ if (!hasTables && !hasServerEntry) {
   if (required && tables.length === 0) throw new Error('Turso conecta, pero la base no contiene tablas de la aplicación.')
 
   const requiredColumns: Record<string, string[]> = {
-    users: ['id', 'email', 'password_hash', 'role', 'profile_identity', 'name', 'age', 'country', 'city', 'bio', 'occupation', 'salary', 'economic_activity', 'status', 'plan', 'created_at', 'updated_at', 'paid_at'],
-    registration_leads: ['email_hash', 'started_at', 'last_seen_at'],
+    users: ['id', 'email', 'password_hash', 'role', 'profile_identity', 'name', 'age', 'country', 'city', 'bio', 'status', 'plan', 'terms_accepted_at', 'created_at', 'updated_at', 'paid_at'],
   }
   const schemaIssues: string[] = []
   for (const [table, expectedColumns] of Object.entries(requiredColumns)) {

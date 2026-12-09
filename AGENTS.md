@@ -40,7 +40,7 @@ Construye una aplicación móvil completa con React, Vite, TypeScript, Bun, Turs
 
 ## Prohibido
 
-- Leer o explorar `node_modules`, repetir lecturas idénticas, releer todo el repositorio, usar web search/fetch, ejecutar Git, publicar o desplegar.
+- Leer o explorar `node_modules`, repetir lecturas idénticas, releer todo el repositorio, usar web search/fetch o ejecutar Git.
 - Mostrar secretos o contenido real de `.env`.
 
 ## Finalización

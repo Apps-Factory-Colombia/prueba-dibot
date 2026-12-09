@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', '.dibot-runtime', '.dibot-workspaces']),
+  globalIgnores(['dist', 'android/app/build', '.dibot-runtime', '.dibot-workspaces']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -17,6 +17,11 @@ export default defineConfig([
     ],
     languageOptions: {
       globals: globals.browser,
+    },
+    rules: {
+      // Data loading effects in this app intentionally synchronize remote state
+      // into local UI state after the request resolves.
+      'react-hooks/set-state-in-effect': 'off',
     },
   },
 ])

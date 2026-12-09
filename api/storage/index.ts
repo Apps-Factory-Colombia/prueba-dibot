@@ -12,13 +12,12 @@ import { requireAuth } from '../auth/session.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import sharp from 'sharp'
 
 // R2 credentials are generated in .env.storage. Load that file after the
 // general .env so a long-running/restarted local API cannot keep stale S3
 // credentials while the bucket configuration has already been rotated.
 loadEnv()
-if (process.env.DIBOT_PREVIEW_BUNDLE !== '1') {
+if (process.env.DIBOT_PREVIEW_BUNDLE !== '1' && process.env.DIBOT_LOCAL_DEMO !== '1') {
   loadEnv({ path: '.env.storage', override: true })
 }
 
@@ -176,6 +175,9 @@ function metadataForObject(input: StorageUploadInput, createdAt: string, thumbna
 async function buildThumbnail(body: Buffer, contentType: string, options: ThumbnailOptions): Promise<Buffer | undefined> {
   if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') return undefined
   try {
+    // Carga diferida: sharp es nativo y el gateway de Dibot no siempre lo resuelve.
+    // Sin miniatura la subida sigue funcionando con la imagen original.
+    const { default: sharp } = await import('sharp')
     return await sharp(body)
       .resize({
         width: Math.max(64, Math.min(2_000, options.width ?? 480)),

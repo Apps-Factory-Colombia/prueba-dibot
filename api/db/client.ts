@@ -4,9 +4,10 @@ import { drizzle } from 'drizzle-orm/libsql'
 
 // Local development keeps the runtime connection in the generated .env.turso
 // file, while app metadata may live in .env. Load .env.turso last so its
-// database URL/token win over the organization-level values in .env.
+// database URL/token win over the organization-level values in .env. A local
+// demo explicitly bypasses this file to prevent writes to a shared database.
 loadEnv()
-if (process.env.DIBOT_PREVIEW_BUNDLE !== '1') {
+if (process.env.DIBOT_PREVIEW_BUNDLE !== '1' && process.env.DIBOT_LOCAL_DEMO !== '1') {
   loadEnv({ path: '.env.turso', override: true })
 }
 
