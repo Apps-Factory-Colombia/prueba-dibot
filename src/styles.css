@@ -3392,14 +3392,16 @@ select {
 .chat-header__person { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; padding: 4px 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
 .chat-header__person b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-profile--button { width: 100%; border: 0; background: none; color: inherit; cursor: pointer; font: inherit; }
-.chat-profile__open { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--purple-dark); font-size: .74rem; font-weight: 800; }
+.chat-profile__open { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; color: var(--purple-dark); font-size: .74rem; font-weight: 800; }
 .profile-detail__actions--chat { padding-left: 16px; padding-right: 16px; }
 @media (max-width: 380px) { .list-row--split .list-row__profile { display: none; } }
 
 /* ---- Admin: regalos y clientes reales en Perfiles de prueba ---- */
 .msg-gift-button { flex: 0 0 auto; width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--line, #eee); border-radius: 999px; background: #fff3f6; color: #c2185b; cursor: pointer; }
 .msg-gift-button:disabled { opacity: .45; cursor: not-allowed; }
-.msg-composer-row { display: flex; align-items: center; gap: 8px; }
+.msg-composer-row { position: sticky; bottom: 0; flex: none; display: flex; align-items: center; gap: 8px; padding-top: 6px; background: #f8fbfe; }
+.msg-composer-row .msg-composer { position: static; padding-top: 0; }
+.msg-row:disabled { opacity: .55; cursor: not-allowed; }
 .msg-composer-row > form { flex: 1 1 auto; }
 .msg-gift-sheet { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line, #eee); border-radius: 16px; background: #fff; max-height: 280px; overflow: auto; }
 .msg-gift-sheet header { display: flex; justify-content: space-between; align-items: center; }
