@@ -40,6 +40,10 @@ console.log(firebaseServiceAccountB64 ? 'Firebase: cuenta de servicio incluida e
 const agentMailKey = (firebaseEnv.AGENTMAIL_API_KEY ?? '').trim()
 const agentMailInbox = (firebaseEnv.AGENTMAIL_INBOX_ID ?? '').trim()
 const safetyContact = (firebaseEnv.SAFETY_CONTACT_EMAIL ?? '').trim()
+// Correos transaccionales (bienvenida, pagos, match, mensajes y regalos) con Resend.
+const resendKey = (firebaseEnv.RESEND_API_KEY ?? '').trim()
+const resendFrom = (firebaseEnv.RESEND_FROM ?? '').trim()
+console.log(resendKey ? `Resend: correos configurados${resendFrom ? '' : ' (falta RESEND_FROM: se usará onboarding@resend.dev, solo para pruebas)'}.` : 'Resend: falta RESEND_API_KEY en .env.live (no se enviarán correos).')
 console.log(agentMailKey ? 'Seguridad infantil: avisos por correo configurados.' : 'Seguridad infantil: falta AGENTMAIL_API_KEY en .env.live (los avisos quedarán solo en el panel).')
 
 // Todo va embebido: el gateway no resuelve paquetes npm desde el bundle (ResolveMessage:
@@ -60,6 +64,8 @@ await build({
     __SUGAR_AGENTMAIL_KEY__: JSON.stringify(agentMailKey),
     __SUGAR_AGENTMAIL_INBOX__: JSON.stringify(agentMailInbox),
     __SUGAR_SAFETY_CONTACT__: JSON.stringify(safetyContact),
+    __SUGAR_RESEND_KEY__: JSON.stringify(resendKey),
+    __SUGAR_RESEND_FROM__: JSON.stringify(resendFrom),
   },
   plugins: [{
     name: 'libsql-http',

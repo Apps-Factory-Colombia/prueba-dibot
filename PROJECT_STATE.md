@@ -471,3 +471,17 @@ Estado compacto de la última operación válida. Dibot debe actualizarlo al ter
 - Release Android firmado con la misma clave de subida: paquete `com.appsfactory.sugar`, versionName `1.4`, versionCode `5`. APK y AAB verifican con el certificado público guardado en `sugar-upload-certificate.pem`.
 - Archivos: `android-release/Sugar-1.4-release.apk` (15,926,644 bytes), `android-release/Sugar-1.4-release.aab` (15,328,514 bytes); hashes en `android-release/SHA256SUMS.txt`.
 - No se completó un pago con tarjeta real; queda como verificación manual controlada antes de abrir cobros a usuarios.
+
+
+## Actualización QA, notificaciones y Resend (2026-12-20)
+
+- Admin → Mensajes → Perfiles de prueba: chips **Perfiles de prueba / Clientes reales** (lista completa de clientes reales; al elegir uno se escoge el perfil QA que escribe). En cada perfil QA aparece la sección **Clientes reales** para escribirles directamente. El chat QA ya no queda bloqueado en "solicitud enviada": se abre como chat directo (`status = mutual`). Botón de **regalo** en el chat QA para hombres con Premium de prueba (`POST /api/admin/qa/profiles/:id/conversations/:matchId/gifts`, sin espera de 24 h). `PATCH /api/admin/qa/users/:id/test-account` y botón **Pasar a prueba** en QA → Reales.
+- Antonio (58, stefanosmith280@) y Rodolfo Gaona (64) pasados a cuentas de prueba con Premium de prueba directamente en Turso.
+- App: el perfil completo (fotos + información) se abre desde Matches (foto o "Ver perfil") y desde el chat (nombre en el encabezado o tarjeta superior).
+- Descubrir: primero perfiles reales nuevos, luego reales ya vistos (sin match ni bloqueo) si quedan menos de 20, y al final los de prueba.
+- No leídos: tabla `match_reads` (migración 0019 + ensure-schema). `/api/matches` devuelve `unread` y `lastActivityAt` y ordena por actividad; `/api/notifications` incluye `chats` (conversaciones/mensajes sin leer y último mensaje). La app actualiza Matches cada 15 s, la bandeja de Chats cada 10 s, el chat abierto cada 5 s y los avisos cada 12 s; un push recibido con la app abierta refresca al instante. Toast "Nuevo mensaje de X" que abre ese chat; el push abre directamente la conversación.
+- Regalos generan aviso (`kind = gift`) en app, push y correo.
+- Biografía/nombre/ocupación: se bloquean teléfono, WhatsApp y redes (también números escritos con palabras, dígitos especiales y @usuario). Sin Premium responde 402 con la oferta de $199. Las biografías existentes con contacto se muestran ocultas a quien no tiene Premium.
+- Edad de registro gratuito para hombres: 50+ (`freeManAge`). Hombres <50 sin plan ven el pop-up de Premium $199 al entrar.
+- Resend: `api/email.ts`. **Pendiente / desactivado** (`EMAILS_ENABLED = false`) hasta verificar un dominio en Resend; luego configurar `RESEND_API_KEY` y `RESEND_FROM` en `.env.live` y poner la constante en true.
+- Verificado: `tsc` de app, servidor y tooling, y ESLint sin errores. Build de Vite y publicación pendientes de correr en Windows con `publicar-dic20.bat` (el entorno Linux no tiene bun ni el binario nativo de rollup).

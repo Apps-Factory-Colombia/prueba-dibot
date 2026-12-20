@@ -2,6 +2,7 @@ import { and, desc, eq } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import { matches, notificationLogs, users } from './db/schema.js'
 import { db } from './db/client.js'
+import { emailConfigured, sendEmail } from './email.js'
 
 function weekKey() {
   const date = new Date()
@@ -10,13 +11,6 @@ function weekKey() {
   return `${date.getUTCFullYear()}-${String(week).padStart(2, '0')}`
 }
 
-async function sendEmail(to: string, subject: string, text: string) {
-  const endpoint = process.env.EMAIL_API_URL?.trim()
-  const apiKey = process.env.EMAIL_API_KEY?.trim()
-  if (!endpoint || !apiKey) return false
-  const response = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ to, subject, text }) })
-  return response.ok
-}
 
 /** Solo avisa a usuarios activos que tienen al menos un match. Una vez por semana. */
 export async function runWeeklyNotifications() {
@@ -25,17 +19,15 @@ export async function runWeeklyNotifications() {
   const allMatches = await db.select().from(matches)
   const matchedIds = new Set(allMatches.filter((match) => match.status === 'mutual').flatMap((match) => [match.userAId, match.userBId]))
   const recipients = allUsers.filter((user) => user.status === 'active' && user.notificationsEnabled && matchedIds.has(user.id))
-  const subject = 'Tienes nuevas conexiones en Sugar'
-  const body = 'Tienes un nuevo match. Entra a Sugar para conversar con tu conexión.\n\nPuedes desactivar estos avisos en Perfil > Avisos por correo.'
   let sent = 0
   let skipped = 0
   for (const user of recipients) {
     const kind = 'weekly_match'
     const exists = (await db.select().from(notificationLogs).where(and(eq(notificationLogs.userId, user.id), eq(notificationLogs.kind, kind), eq(notificationLogs.weekKey, key))).limit(1))[0]
     if (exists) { skipped += 1; continue }
-    const ok = await sendEmail(user.email, subject, body)
-    await db.insert(notificationLogs).values({ id: randomUUID(), userId: user.id, kind, weekKey: key, status: ok ? 'sent' : 'not_configured', sentAt: new Date() })
-    if (ok) sent += 1
+    const status = await sendEmail(user.email, { subject: 'Tienes nuevas conexiones en Sugar', heading: `${user.name}, tus conexiones te esperan`, paragraphs: ['Tienes matches en Sugar. Entra para conversar con tus conexiones.'], cta: { label: 'Abrir Sugar' } })
+    await db.insert(notificationLogs).values({ id: randomUUID(), userId: user.id, kind, weekKey: key, status, sentAt: new Date() })
+    if (status === 'sent') sent += 1
   }
-  return { weekKey: key, sent, skipped, candidates: recipients.length, configured: Boolean(process.env.EMAIL_API_URL?.trim() && process.env.EMAIL_API_KEY?.trim()) }
+  return { weekKey: key, sent, skipped, candidates: recipients.length, configured: emailConfigured() }
 }

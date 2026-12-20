@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, gt, inArray, lt, notInArray, or, sql } from 'drizzle-orm'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import Stripe from 'stripe'
-import { adminUserReads, appMeta, blocks, giftCatalog, giftCategories, matches, messages, notificationLogs, paymentEvents, photoModerationEvents, pushTokens, registrationLeads, safetyReports, subscriptions, supportMessages, swipes, userNotifications, userPhotos, users } from './db/schema'
+import { adminUserReads, appMeta, blocks, giftCatalog, giftCategories, matchReads, matches, messages, notificationLogs, paymentEvents, photoModerationEvents, pushTokens, registrationLeads, safetyReports, subscriptions, supportMessages, swipes, userNotifications, userPhotos, users } from './db/schema'
 import { db } from './db/client'
 import { ensureRuntimeSchema } from './db/ensure-schema'
 import { pushConfigured, sendPushToUser } from './push'
@@ -16,11 +16,15 @@ import { handleSafetyRequest, safetyReportCounts } from './safety'
 import { adminMessagingSummary, configureAdminMessaging, handleAdminMessaging } from './admin-messaging'
 import { revealsSplitPhone, splitNumberWindowMs, splitPhoneMessageIds, type SenderMessage } from './contact-guard'
 import { safetyNotificationsConfigured } from './safety-notify'
+import { emailTemplates, sendEmailOnce } from './email'
+import { tursoClient } from './db/client'
 
 const allowedRoles = new Set(['man', 'woman'])
 const allowedProfileIdentities = new Set(['woman', 'man', 'prefer-not-to-say'])
 const photoUrlTtlSeconds = 60 * 60
 const minimumProfilePhotos = 3
+/** Hombres desde esta edad se registran gratis. Antes era 35: quienes se registraron gratis con 35+ conservan su acceso (plan free_35_plus). */
+const freeManAge = 50
 const qaPhotoMaxBytes = 15 * 1024 * 1024
 const giftCooldownMs = 24 * 60 * 60 * 1000
 const registrationDraftLifetimeMs = 30 * 24 * 60 * 60 * 1000
@@ -109,27 +113,36 @@ function ownUser(user: UserRow) {
 
 function isActive(user: UserRow): boolean { return user.status === 'active' }
 
-function isFreeAdultMan(user: UserRow): boolean { return user.role === 'man' && user.age >= 35 }
+function isFreeAdultMan(user: UserRow): boolean { return user.role === 'man' && (user.age >= freeManAge || user.plan === 'free_35_plus' || user.plan === 'free_50_plus') }
 function weeklyAccessUntil(user: UserRow, mode = stripeMode()): Date | null {
   return mode === 'live' ? user.weeklyAccessLiveUntil ?? null : user.weeklyAccessTestUntil ?? null
 }
 function requiresPayment(user: UserRow): boolean {
   if (isFreeAdultMan(user) || hasQaPremium(user)) return false
   const weeklyUntil = weeklyAccessUntil(user)
-  const expiredWeeklyPass = user.role === 'man' && user.age < 35 && Boolean(weeklyUntil && weeklyUntil.getTime() <= Date.now())
+  const expiredWeeklyPass = user.role === 'man' && !isFreeAdultMan(user) && Boolean(weeklyUntil && weeklyUntil.getTime() <= Date.now())
   return !isActive(user) || expiredWeeklyPass
 }
 function hasFreeDiscoveryLimit(user: UserRow): boolean {
-  return user.role === 'woman' || (user.role === 'man' && user.age < 35)
+  return user.role === 'woman' || (user.role === 'man' && !isFreeAdultMan(user))
 }
 
 async function userSwipeCount(userId: string): Promise<number> {
   return Number((await db.select({ value: count() }).from(swipes).where(eq(swipes.userId, userId)))[0]?.value ?? 0)
 }
 
+/** Hombres menores de 50 sin plan: al entrar ven la oferta de Sugar Premium ($199). */
 async function immediateOffer(user: UserRow): Promise<OfferPayload | null> {
-  if (user.role !== 'man' || user.age >= 35 || await hasWeeklyAccess(user)) return null
-  return (await userSwipeCount(user.id)) >= 10 ? offerResponse('weekly_access') : null
+  if (user.role !== 'man' || isFreeAdultMan(user) || await hasWeeklyAccess(user)) return null
+  void remindPayment(user, 'premium_gifts')
+  return offerResponse('premium_gifts')
+}
+
+/** Correo recordatorio de pago, como máximo uno cada 3 días por persona. */
+async function remindPayment(user: UserRow, kind: 'weekly_access' | 'premium_gifts') {
+  if (!user.notificationsEnabled || user.isTestAccount) return
+  const bucket = Math.floor(Date.now() / (3 * 24 * 60 * 60 * 1000))
+  await sendEmailOnce(user.id, user.email, 'email_payment_reminder', String(bucket), emailTemplates.paymentReminder(user.name, kind))
 }
 
 type OfferPayload = ReturnType<typeof offerResponse>
@@ -200,6 +213,67 @@ function containsContactInfo(value: string): boolean {
   return containsPhoneNumber(value) || /(?:https?:\/\/)?(?:wa\.me|(?:www\.)?(?:api\.)?whatsapp\.com|chat\.whatsapp\.com)\b/i.test(value)
 }
 
+/** Normaliza dígitos raros (𝟑, ３, 3️⃣) para que no sirvan para esconder un teléfono. */
+function normalizeDigits(value: string): string {
+  return value.normalize('NFKC').replace(/[\uFE0F\u20E3]/g, '')
+}
+
+const spokenDigits: Record<string, number> = { cero: 1, uno: 1, una: 1, un: 1, dos: 1, tres: 1, cuatro: 1, cinco: 1, seis: 1, siete: 1, ocho: 1, nueve: 1, diez: 2, once: 2, doce: 2, trece: 2, catorce: 2, quince: 2, veinte: 2, treinta: 2, cuarenta: 2, cincuenta: 2, sesenta: 2, setenta: 2, ochenta: 2, noventa: 2, cien: 3, ciento: 3 }
+
+/** Teléfono escrito mezclando números y palabras ("33 cinco 1 2…") en textos de perfil. */
+function containsMixedPhone(value: string): boolean {
+  const tokens = normalizeDigits(value).toLocaleLowerCase('es-MX').normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/\d+|[a-z]+/g) ?? []
+  let digits = 0
+  for (const token of tokens) {
+    if (/^\d+$/.test(token)) digits += token.length
+    else if (token in spokenDigits) digits += spokenDigits[token]
+    else if (token.startsWith('veinti') || token.startsWith('dieci')) digits += 2
+    else if (['y', 'guion', 'punto', 'mas', 'lada'].includes(token)) continue
+    else digits = 0
+    if (digits >= 8) return true
+  }
+  return false
+}
+
+/** Redes y mensajería en la biografía (Instagram, Telegram, Snapchat, Facebook, @usuario). */
+function containsSocialHandle(value: string): boolean {
+  const text = normalizeDigits(value).toLocaleLowerCase('es-MX')
+  return /(?:^|[^a-z0-9])(?:ig|insta|instagram|telegram|telegrm|tg|snap|snapchat|facebook|fb|tiktok|onlyfans|whats|whatsapp|wsp|wpp|wasap|watsap)\s*[:=@-]\s*\S+/.test(text)
+    || /(?:^|\s)@[a-z0-9._]{3,}/.test(text)
+    || /(?:t\.me|instagram\.com|facebook\.com|snapchat\.com|tiktok\.com|onlyfans\.com)\//.test(text)
+}
+
+/** Datos de contacto en textos del perfil (biografía, nombre, ocupación). */
+function profileTextHasContact(value: string | null | undefined): boolean {
+  if (!value) return false
+  const normalized = normalizeDigits(value)
+  return containsContactInfo(normalized) || containsMixedPhone(normalized) || containsSocialHandle(normalized)
+}
+
+const profileContactMessage = 'No puedes poner tu teléfono, WhatsApp o redes sociales en tu perfil. Para compartir tu contacto activa Sugar Premium por $199.00 MXN cada 30 días.'
+
+/** Oculta el contacto en biografías para quien no tiene Premium. */
+function maskProfileText(value: string): string {
+  if (!profileTextHasContact(value)) return value
+  const masked = normalizeDigits(value)
+    .replace(/(?:\+?\d[\s().\-/]*){4,}/g, '[contacto oculto] ')
+    .replace(/(?:https?:\/\/)?(?:wa\.me|t\.me|(?:www\.)?(?:api\.)?whatsapp\.com|instagram\.com|facebook\.com|snapchat\.com|tiktok\.com|onlyfans\.com)\S*/gi, '[contacto oculto]')
+    .replace(/(^|\s)@[a-z0-9._]{3,}/gi, '$1[contacto oculto]')
+    .replace(/((?:^|[^a-z0-9])(?:ig|insta|instagram|telegram|tg|snap|snapchat|facebook|fb|tiktok|onlyfans|whats|whatsapp|wsp|wpp|wasap|watsap)\s*[:=@-]\s*)\S+/gi, '$1[contacto oculto]')
+  return profileTextHasContact(masked) ? 'Contacto oculto. Sugar Premium permite compartir y ver WhatsApp o teléfono.' : masked
+}
+
+const viewerPremiumCache = new Map<string, { value: boolean; expiresAt: number }>()
+async function viewerHasPremium(viewer?: UserRow): Promise<boolean> {
+  if (!viewer) return false
+  const cached = viewerPremiumCache.get(viewer.id)
+  if (cached && cached.expiresAt > Date.now()) return cached.value
+  const value = await hasPremiumGiftAccess(viewer)
+  if (viewerPremiumCache.size > 5000) viewerPremiumCache.clear()
+  viewerPremiumCache.set(viewer.id, { value, expiresAt: Date.now() + 60_000 })
+  return value
+}
+
 async function recentMessagesFromSender(matchId: string, senderId: string): Promise<SenderMessage[]> {
   return await db.select({ senderId: messages.senderId, body: messages.body, createdAt: messages.createdAt }).from(messages)
     .where(and(eq(messages.matchId, matchId), eq(messages.senderId, senderId), gt(messages.createdAt, new Date(Date.now() - splitNumberWindowMs))))
@@ -246,7 +320,9 @@ async function profileWithPhotos(user: UserRow, viewer?: UserRow) {
   // QA conserva fotos pendientes para poder probar Descubrir; las cuentas reales
   // solo publican fotos aprobadas por la moderación automática.
   const photos = await photosFor(user.id, !user.isTestAccount)
-  return { ...publicUser(user), ...professional, photos, demoProfile: photos.some((photo) => photo.url.startsWith('/profiles/')) }
+  const base = publicUser(user)
+  if (profileTextHasContact(user.bio) && !(await viewerHasPremium(viewer))) base.bio = maskProfileText(user.bio ?? '')
+  return { ...base, ...professional, photos, demoProfile: photos.some((photo) => photo.url.startsWith('/profiles/')) }
 }
 
 async function ownProfileWithPhotos(user: UserRow) {
@@ -286,7 +362,7 @@ async function matchForUser(matchId: string, userId: string) {
  * bloqueos y fotos publicables. Ya no filtra por ciudad ni por país: todos ven a todos.
  * Con includeDecided = true recicla perfiles ya vistos para que Descubrir nunca quede vacío.
  */
-async function activeProfileRows(viewer: UserRow, includeDecided = false, extraExcludedIds: string[] = []) {
+async function activeProfileRows(viewer: UserRow, includeDecided = false, extraExcludedIds: string[] = [], scope: 'real' | 'test' | 'all' = 'all', limit = 80) {
   const targetRole = viewer.role === 'man' ? 'woman' : 'man'
   const [decisions, blockedIds, ownMatches] = await Promise.all([
     includeDecided ? Promise.resolve([] as Array<{ targetUserId: string }>) : db.select({ targetUserId: swipes.targetUserId }).from(swipes).where(eq(swipes.userId, viewer.id)),
@@ -298,7 +374,8 @@ async function activeProfileRows(viewer: UserRow, includeDecided = false, extraE
   const excludedIds = [...new Set([...decisions.map(({ targetUserId }) => targetUserId), ...blockedIds, ...matchedIds, ...extraExcludedIds])]
   const filters = [eq(users.status, 'active'), eq(users.role, targetRole), sql`${users.id} <> ${viewer.id}`]
   if (excludedIds.length) filters.push(notInArray(users.id, excludedIds))
-  const rows = await db.select().from(users).where(and(...filters)).orderBy(sql`RANDOM()`).limit(80)
+  if (scope !== 'all') filters.push(eq(users.isTestAccount, scope === 'test'))
+  const rows = await db.select().from(users).where(and(...filters)).orderBy(sql`RANDOM()`).limit(limit)
   if (!rows.length) return []
   // Un solo conteo agrupado en lugar de una consulta por perfil.
   const photoCounts = await db.select({
@@ -338,18 +415,20 @@ async function register(request: Request) {
   const occupation = role === 'man' ? text(body.occupation, 'La ocupación', 160) : optionalText(body.occupation, 160)
   const salary = role === 'man' ? text(body.salary, 'El salario', 120) : optionalText(body.salary, 120)
   const economicActivity = optionalText(body.economicActivity, 500)
+  if ([body.bio, name, occupation, economicActivity].some((value) => typeof value === 'string' && profileTextHasContact(value))) return json({ error: profileContactMessage }, { status: 400 })
   if (await findUserByEmail(email)) return json({ error: 'Ese correo ya está registrado. Inicia sesión para continuar.' }, { status: 409 })
   const pendingDraft = (await db.select().from(registrationLeads).where(eq(registrationLeads.emailHash, registrationEmailHash(email))).limit(1))[0]
   if (pendingDraft?.passwordHash && !(await verifyPassword(password, pendingDraft.passwordHash))) return json({ error: 'La contraseña no coincide con el registro pendiente. Inicia sesión para retomarlo.' }, { status: 401 })
   const now = new Date()
   const id = randomUUID()
-  const freeAdultMan = role === 'man' && age >= 35
+  const freeAdultMan = role === 'man' && age >= freeManAge
   const activeAtSignup = role === 'woman' || freeAdultMan
   const status = activeAtSignup ? 'active' : 'pending_payment'
-  await db.insert(users).values({ id, email, passwordHash: await hashPassword(password), role, profileIdentity, name, age, country, city, bio: optionalText(body.bio, 600) ?? '', occupation, salary, economicActivity, status, plan: freeAdultMan ? 'free_35_plus' : null, termsAcceptedAt: now, createdAt: now, updatedAt: now, paidAt: freeAdultMan ? now : null })
+  await db.insert(users).values({ id, email, passwordHash: await hashPassword(password), role, profileIdentity, name, age, country, city, bio: optionalText(body.bio, 600) ?? '', occupation, salary, economicActivity, status, plan: freeAdultMan ? 'free_50_plus' : null, termsAcceptedAt: now, createdAt: now, updatedAt: now, paidAt: freeAdultMan ? now : null })
   await db.delete(registrationLeads).where(eq(registrationLeads.emailHash, registrationEmailHash(email))).catch(() => undefined)
   const user = await findUser(id)
   if (!user) throw new Error('No se pudo crear el usuario.')
+  void sendEmailOnce(user.id, user.email, 'email_welcome', 'once', emailTemplates.welcome(user.name, role === 'man' && !freeAdultMan))
   return new Response(JSON.stringify({ data: { user: await ownProfileWithPhotos(user), requiresPayment: requiresPayment(user), offer: await immediateOffer(user) } }), { status: 201, headers: new Headers([...sessionHeaders({ userId: user.id, role: user.role, email: user.email, name: user.name }).entries(), ['content-type', 'application/json; charset=utf-8']]) })
 }
 
@@ -468,6 +547,9 @@ async function updateProfile(request: Request) {
   if (current.role === 'man' && ((body.occupation !== undefined && !optionalText(body.occupation, 160)) || (body.salary !== undefined && !optionalText(body.salary, 120)))) return json({ error: 'Completa tu ocupación y tu salario.' }, { status: 400 })
   const profileIdentity = body.profileIdentity === undefined ? current.profileIdentity : optionalText(body.profileIdentity, 32)
   if (profileIdentity !== null && !allowedProfileIdentities.has(profileIdentity)) return json({ error: 'La identificación del perfil no es válida.' }, { status: 400 })
+  // Teléfono, WhatsApp o redes en el perfil: solo con Sugar Premium ($199).
+  const profileTexts = [body.bio, body.name, body.occupation, body.economicActivity].filter((value): value is string => typeof value === 'string')
+  if (profileTexts.some((value) => profileTextHasContact(value)) && !await hasPremiumGiftAccess(current)) return paymentRequiredResponse('premium_gifts', profileContactMessage)
   await db.update(users).set({ occupation: body.occupation === undefined ? current.occupation : optionalText(body.occupation, 160), salary: body.salary === undefined ? current.salary : optionalText(body.salary, 120), economicActivity: body.economicActivity === undefined ? current.economicActivity : optionalText(body.economicActivity, 500), name: body.name === undefined ? current.name : text(body.name, 'El nombre', 120), age: body.age === undefined ? current.age : ageValue(body.age), country: 'México', city: body.city === undefined ? current.city : mexicanCityValue(body.city), bio: body.bio === undefined ? current.bio : optionalText(body.bio, 600) ?? '', profileIdentity, notificationsEnabled: body.notificationsEnabled === undefined ? current.notificationsEnabled : Boolean(body.notificationsEnabled), updatedAt: new Date() }).where(eq(users.id, current.id))
   const updated = await findUser(current.id)
   return json({ data: updated ? await ownProfileWithPhotos(updated) : null })
@@ -585,11 +667,16 @@ async function discover(request: Request) {
   const weeklyAccess = await hasWeeklyAccess(user)
   const swipeLimited = hasFreeDiscoveryLimit(user) && !weeklyAccess
   const decisions = swipeLimited ? await userSwipeCount(user.id) : 0
-  if (swipeLimited && decisions >= 10) return paymentRequiredResponse('weekly_access')
+  if (swipeLimited && decisions >= 10) { void remindPayment(user, 'weekly_access'); return paymentRequiredResponse('weekly_access') }
   // El cliente envía los perfiles que acaba de ver para no repetirlos de inmediato al reciclar.
   const recentIds = (new URL(request.url).searchParams.get('exclude') ?? '').split(',').map((id) => id.trim()).filter((id) => /^[\w-]{1,80}$/.test(id)).slice(0, 60)
-  let availableProfiles = await activeProfileRows(user)
-  let recycled = false
+  // Primero personas reales: las nuevas y, si quedan pocas, las reales ya vistas (sin match ni bloqueo).
+  // Los perfiles de prueba van al final para que no tapen a los usuarios reales.
+  const freshReal = await activeProfileRows(user, false, [], 'real')
+  const recycledReal = freshReal.length < 20 ? await activeProfileRows(user, true, [...recentIds, ...freshReal.map((profile) => profile.id)], 'real', 40) : []
+  const freshTest = await activeProfileRows(user, false, [...freshReal, ...recycledReal].map((profile) => profile.id), 'test', 40)
+  let availableProfiles = [...freshReal, ...recycledReal, ...freshTest]
+  let recycled = !freshReal.length && recycledReal.length > 0
   if (!availableProfiles.length) {
     // Se acabaron los perfiles nuevos: se vuelven a mostrar al azar, primero los que no se vieron hace poco.
     availableProfiles = await activeProfileRows(user, true, recentIds)
@@ -643,7 +730,7 @@ async function swipe(request: Request) {
   const weeklyAccess = await hasWeeklyAccess(user)
   const swipeLimited = hasFreeDiscoveryLimit(user) && !weeklyAccess
   const swipeCount = swipeLimited ? await userSwipeCount(user.id) : 0
-  if (swipeLimited && swipeCount >= 10) return paymentRequiredResponse('weekly_access')
+  if (swipeLimited && swipeCount >= 10) { void remindPayment(user, 'weekly_access'); return paymentRequiredResponse('weekly_access') }
   const body = await readJson<{ targetUserId?: string; action?: string }>(request)
   const targetUserId = text(body.targetUserId, 'El perfil destino', 80)
   const action = body.action === 'like' || body.action === 'pass' ? body.action : ''
@@ -682,10 +769,29 @@ async function swipe(request: Request) {
   return json({ data: { matched: Boolean(match), matchId: match?.id ?? null, canSendChatRequest, ...(accessOffer ? { offer: accessOffer } : {}) } })
 }
 
+/** Mensajes sin leer anteriores a la tabla de lecturas: solo cuentan los de los últimos 3 días. */
+function unreadFloorMs() { return Date.now() - 3 * 24 * 60 * 60 * 1000 }
+
+/** Mensajes no leídos por conversación (enviados por la otra persona después de la última lectura). */
+async function unreadByMatch(userId: string): Promise<Map<string, number>> {
+  const result = await tursoClient.execute({ sql: `SELECT m.match_id, COUNT(*) AS unread FROM messages m
+    JOIN matches mt ON mt.id = m.match_id AND mt.status <> 'declined' AND (mt.user_a_id = ? OR mt.user_b_id = ?)
+    LEFT JOIN match_reads r ON r.match_id = m.match_id AND r.user_id = ?
+    WHERE m.sender_id <> ? AND m.created_at > COALESCE(r.last_read_at, ?)
+    GROUP BY m.match_id`, args: [userId, userId, userId, userId, unreadFloorMs()] })
+  return new Map(result.rows.map((row) => [String(row.match_id), Number(row.unread ?? 0)]))
+}
+
+async function markMatchRead(matchId: string, userId: string) {
+  const now = new Date()
+  await db.insert(matchReads).values({ matchId, userId, lastReadAt: now }).onConflictDoUpdate({ target: [matchReads.matchId, matchReads.userId], set: { lastReadAt: now } }).catch(() => undefined)
+}
+
 async function listMatches(request: Request) {
   const user = await usableUser(request)
   const rows = await db.select().from(matches).where(or(eq(matches.userAId, user.id), eq(matches.userBId, user.id))).orderBy(desc(matches.createdAt))
   const blocked = new Set(await blockedUserIds(user.id))
+  const unread = await unreadByMatch(user.id)
   const result = await Promise.all(rows.filter((match) => match.status !== 'declined').map(async (match) => {
     const otherId = match.userAId === user.id ? match.userBId : match.userAId
     if (blocked.has(otherId)) return null
@@ -694,9 +800,13 @@ async function listMatches(request: Request) {
     const lastMessage = (await db.select().from(messages).where(eq(messages.matchId, match.id)).orderBy(desc(messages.createdAt)).limit(1))[0]
     // direction: incoming = me la enviaron a mí; outgoing = la envié yo.
     const direction = match.status === 'request' ? (match.requestedBy === user.id ? 'outgoing' : 'incoming') : null
-    return { id: match.id, createdAt: isoDate(match.createdAt), status: match.status, direction, lastMessage: lastMessage ? { body: lastMessage.kind === 'gift' ? 'Regalo' : lastMessage.body.slice(0, 120), senderId: lastMessage.senderId, createdAt: isoDate(lastMessage.createdAt) } : null, user: await profileWithPhotos(other, user) }
+    const previewBody = lastMessage ? (lastMessage.kind === 'gift' ? 'Regalo' : containsContactInfo(lastMessage.body) ? 'Mensaje' : lastMessage.body.slice(0, 120)) : ''
+    return { id: match.id, createdAt: isoDate(match.createdAt), status: match.status, direction, unread: unread.get(match.id) ?? 0, lastActivityAt: isoDate(lastMessage?.createdAt ?? match.respondedAt ?? match.createdAt), lastMessage: lastMessage ? { body: previewBody, senderId: lastMessage.senderId, createdAt: isoDate(lastMessage.createdAt) } : null, user: await profileWithPhotos(other, user) }
   }))
-  return json({ data: result.filter(Boolean) })
+  // Las conversaciones con actividad más reciente (o con mensajes sin leer) van arriba.
+  const list = result.filter((item): item is NonNullable<typeof item> => Boolean(item))
+  list.sort((a, b) => (b.unread > 0 ? 1 : 0) - (a.unread > 0 ? 1 : 0) || String(b.lastActivityAt ?? '').localeCompare(String(a.lastActivityAt ?? '')))
+  return json({ data: list })
 }
 
 /** Devuelve el match solo si el usuario puede seguir conversando en él. */
@@ -719,6 +829,7 @@ async function listMessages(request: Request, matchId: string) {
   const match = await openMatchFor(matchId, user)
   if (!match) return json({ error: 'Match no encontrado.' }, { status: 404 })
   const rows = await db.select().from(messages).where(eq(messages.matchId, matchId)).orderBy(asc(messages.createdAt))
+  await markMatchRead(matchId, user.id)
   const allowance = await messageAllowance(user)
   const waitingForAnswer = match.status === 'request' && match.requestedBy === user.id
   const canSendMessage = allowance.allowed && !waitingForAnswer
@@ -733,6 +844,7 @@ async function sendMessage(request: Request, matchId: string) {
   if (!match) return json({ error: 'Match no encontrado.' }, { status: 404 })
   if (match.status === 'request' && match.requestedBy === user.id) return json({ error: 'CHAT_REQUEST_PENDING', message: 'Tu solicitud ya fue enviada. Podrás seguir escribiendo cuando la acepte.' }, { status: 409 })
   const allowance = await messageAllowance(user)
+  if (!allowance.allowed) void remindPayment(user, 'weekly_access')
   if (!allowance.allowed) return json({ error: 'CHAT_LIMIT_REACHED', message: 'Tu primer mensaje ya fue enviado. Activa el Paquete semanal para seguir conversando.' }, { status: 409 })
   const body = await readJson<{ body?: string }>(request)
   const messageBody = text(body.body, 'El mensaje', 1000)
@@ -743,6 +855,7 @@ async function sendMessage(request: Request, matchId: string) {
   if (match.status === 'request') await acceptChatRequest(match, user)
   const message = { id: randomUUID(), matchId, senderId: user.id, body: messageBody, createdAt: new Date() }
   await db.insert(messages).values(message)
+  await markMatchRead(matchId, user.id)
   const otherId = match.userAId === user.id ? match.userBId : match.userAId
   await notifyUser(otherId, { kind: 'message', actorId: user.id, matchId, title: `Nuevo mensaje de ${user.name}`, body: messageBody.slice(0, 120), store: false })
   return json({ data: { ...message, ...(!allowance.weeklyAccess && allowance.sentMessages === 0 ? { offer: offerResponse('weekly_access'), canSendMessage: false } : { canSendMessage: true }) } }, { status: 201 })
@@ -765,6 +878,7 @@ async function sendChatRequest(request: Request) {
   if (existing?.status === 'declined') return json({ error: 'Esta persona no está disponible para conversar.' }, { status: 409 })
   if (existing?.status === 'request' && existing.requestedBy === user.id) return json({ error: 'CHAT_REQUEST_PENDING', message: `Ya enviaste una solicitud a ${target.name}. Te avisaremos cuando responda.` }, { status: 409 })
   const allowance = await messageAllowance(user)
+  if (!allowance.allowed) void remindPayment(user, 'weekly_access')
   if (!allowance.allowed) return paymentRequiredResponse('weekly_access', 'Ya usaste tu mensaje gratis. Activa el Paquete semanal para enviar más mensajes.')
   if (!await hasPremiumGiftAccess(user) && containsContactInfo(messageBody)) {
     return paymentRequiredResponse('premium_gifts', 'Para compartir o recibir WhatsApp y teléfono, activa Sugar Premium por $199.00 MXN cada 30 días.')
@@ -831,7 +945,7 @@ async function listLikes(request: Request) {
   return json({ data, total: data.length })
 }
 
-type NotificationInput = { kind: 'like' | 'match' | 'chat_request' | 'message' | 'support'; actorId?: string; matchId?: string; title: string; body: string; store?: boolean }
+type NotificationInput = { kind: 'like' | 'match' | 'chat_request' | 'message' | 'support' | 'gift'; actorId?: string; matchId?: string; title: string; body: string; store?: boolean }
 
 /** Guarda el aviso en la app y envía la notificación nativa. Nunca bloquea la acción principal. */
 async function notifyUser(userId: string, notification: NotificationInput) {
@@ -841,11 +955,28 @@ async function notifyUser(userId: string, notification: NotificationInput) {
     if (notification.store !== false) {
       await db.insert(userNotifications).values({ id: randomUUID(), userId, kind: notification.kind, actorId: notification.actorId ?? null, matchId: notification.matchId ?? null, title: notification.title, body: notification.body, createdAt: new Date() })
     }
-    const route = notification.kind === 'like' ? 'matches' : 'chats'
+    const route = notification.kind === 'like' ? 'matches' : notification.kind === 'gift' ? 'gifts' : 'chats'
     void sendPushToUser(userId, { title: notification.title, body: notification.body, data: { kind: notification.kind, route, ...(notification.matchId ? { matchId: notification.matchId } : {}) } })
+    void emailActivity(recipient, notification)
   } catch (error) {
     console.error('[notifications] No se pudo crear el aviso:', error instanceof Error ? error.message : String(error))
   }
+}
+
+/**
+ * Correo de actividad (Resend): match, solicitud, mensaje y regalo.
+ * Sin saturar: un correo por match o solicitud, y como máximo uno por hora por conversación
+ * para mensajes y regalos. Respeta "Avisos por correo" del perfil. Las cuentas de prueba no reciben correos.
+ */
+async function emailActivity(recipient: UserRow, notification: NotificationInput) {
+  if (!recipient.notificationsEnabled || recipient.isTestAccount) return
+  if (!['match', 'message', 'gift', 'chat_request'].includes(notification.kind)) return
+  const actor = notification.actorId ? await findUser(notification.actorId) : null
+  const actorName = actor?.name ?? 'Alguien'
+  const hour = Math.floor(Date.now() / (60 * 60 * 1000))
+  const thread = notification.matchId ?? notification.actorId ?? 'general'
+  const dedupe = notification.kind === 'match' || notification.kind === 'chat_request' ? thread : `${thread}:${hour}`
+  await sendEmailOnce(recipient.id, recipient.email, `email_${notification.kind}`, dedupe, emailTemplates.activity(notification.kind as 'match' | 'message' | 'gift' | 'chat_request', recipient.name, actorName))
 }
 
 /** "Le gustas a X". Un aviso por persona cada 24 horas para no saturar. */
@@ -865,11 +996,33 @@ async function listNotifications(request: Request) {
   const actors = actorIds.length ? await db.select().from(users).where(inArray(users.id, actorIds)) : []
   const actorPhotos = new Map(await Promise.all(actors.map(async (actor) => [actor.id, (await photosFor(actor.id, !actor.isTestAccount))[0]?.url ?? null] as const)))
   const actorNames = new Map(actors.map((actor) => [actor.id, actor.name]))
+  const chats = await unreadChatsSummary(user)
   return json({
+    chats,
     data: rows.map((row) => ({ id: row.id, kind: row.kind, title: row.title, body: row.body, matchId: row.matchId, actorId: row.actorId, actorName: row.actorId ? actorNames.get(row.actorId) ?? null : null, actorPhoto: row.actorId ? actorPhotos.get(row.actorId) ?? null : null, readAt: isoDate(row.readAt), createdAt: isoDate(row.createdAt) })),
     unread,
     unreadByKind: Object.fromEntries(unreadByKind.map((row) => [row.kind, Number(row.value)])),
   })
+}
+
+/** Resumen de mensajes sin leer para el globo de Chats y el aviso "Nuevo mensaje de X". */
+async function unreadChatsSummary(user: UserRow) {
+  const result = await tursoClient.execute({ sql: `SELECT m.id, m.match_id, m.sender_id, m.body, m.kind, m.created_at FROM messages m
+    JOIN matches mt ON mt.id = m.match_id AND mt.status <> 'declined' AND (mt.user_a_id = ? OR mt.user_b_id = ?)
+    LEFT JOIN match_reads r ON r.match_id = m.match_id AND r.user_id = ?
+    WHERE m.sender_id <> ? AND m.created_at > COALESCE(r.last_read_at, ?)
+    ORDER BY m.created_at DESC LIMIT 300`, args: [user.id, user.id, user.id, user.id, unreadFloorMs()] })
+  const blocked = new Set(await blockedUserIds(user.id))
+  const rows = result.rows.filter((row) => !blocked.has(String(row.sender_id)))
+  const conversations = new Set(rows.map((row) => String(row.match_id)))
+  const first = rows[0]
+  let latest = null
+  if (first) {
+    const sender = await findUser(String(first.sender_id))
+    const body = String(first.kind) === 'gift' ? 'Te envió un regalo' : containsContactInfo(String(first.body)) ? 'Te envió un mensaje' : String(first.body).slice(0, 90)
+    latest = { id: String(first.id), matchId: String(first.match_id), senderId: String(first.sender_id), senderName: sender?.name ?? 'Nuevo mensaje', senderPhoto: sender ? (await photosFor(sender.id, !sender.isTestAccount))[0]?.url ?? null : null, body, createdAt: new Date(Number(first.created_at)).toISOString() }
+  }
+  return { unreadMessages: rows.length, unreadConversations: conversations.size, latest }
 }
 
 async function markNotificationsRead(request: Request) {
@@ -1232,6 +1385,15 @@ async function setStripeUserPaid(userId: string, paid: boolean, now: Date) {
   ).where(eq(users.id, userId))
 }
 
+/** Correos de pago: confirmación de la primera compra y aviso de cobro fallido (uno por evento). */
+async function paymentEmail(userId: string, kind: 'confirmed' | 'failed', plan: string, reference: string) {
+  const user = await findUser(userId)
+  if (!user || user.isTestAccount) return
+  viewerPremiumCache.delete(user.id)
+  const template = kind === 'confirmed' ? emailTemplates.paymentConfirmed(user.name, plan === 'premium_gifts_199_mxn' ? 'premium_gifts_199_mxn' : 'weekly_49_mxn') : emailTemplates.paymentFailed(user.name)
+  void sendEmailOnce(user.id, user.email, `email_payment_${kind}`, reference, template)
+}
+
 async function stripeWebhook(request: Request) {
   const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim()
   const signature = request.headers.get('stripe-signature')
@@ -1293,6 +1455,7 @@ async function stripeWebhook(request: Request) {
         await upsertStripeSubscription(userId, subscriptionId, customerId, paid ? 'active' : 'incomplete', now, null, plan, mode)
         if (paid) await grantPremiumAccess(userId, now)
       }
+      if (paid) await paymentEmail(userId, 'confirmed', plan, subscriptionId ?? checkoutSession.id)
     } else {
       status = 'orphaned'
       userId = null
@@ -1318,6 +1481,7 @@ async function stripeWebhook(request: Request) {
       if (plan === 'premium_gifts_199_mxn') { if (paid) await grantPremiumAccess(user.id, now) }
       else if (paid) await grantWeeklyAccess(user.id, now)
       else await setStripeUserPaid(user.id, false, now)
+      if (event.type === 'invoice.payment_failed') await paymentEmail(user.id, 'failed', plan, invoice.id ?? event.id)
     } else {
       status = 'orphaned'
       userId = null
@@ -1403,6 +1567,8 @@ async function sendGift(request: Request, matchId: string) {
   if (nextAt) return json({ error: 'Ya enviaste un regalo a esta persona hoy. Podrás enviar otro en 24 horas.', nextGiftAt: nextAt.toISOString() }, { status: 429 })
   const message = { id: randomUUID(), matchId: match.id, senderId: user.id, body: `Te envió un regalo: ${gift.label}`, kind: 'gift', giftId: gift.id, createdAt: new Date() }
   await db.insert(messages).values(message)
+  await markMatchRead(match.id, user.id)
+  await notifyUser(otherId, { kind: 'gift', actorId: user.id, matchId: match.id, title: `${user.name} te envió un regalo`, body: `${gift.label}. Ábrelo en Sugar.` })
   return json({ data: { message, gift, nextGiftAt: new Date(message.createdAt.getTime() + giftCooldownMs).toISOString() } }, { status: 201 })
 }
 
@@ -2236,9 +2402,27 @@ async function handler(request: Request): Promise<Response> {
   }
 }
 
+/** Regalo enviado por el administrador desde un perfil de prueba (hombre con Premium de prueba). Sin espera de 24 h. */
+async function sendQaGift(qa: UserRow, match: typeof matches.$inferSelect, giftId: string) {
+  if (qa.role !== 'man') throw json({ error: 'Solo los perfiles de hombre pueden enviar regalos.' }, { status: 403 })
+  if (!await hasPremiumGiftAccess(qa)) throw json({ error: 'Activa Premium de prueba en este perfil para enviar regalos.' }, { status: 402 })
+  if (match.status !== 'mutual') throw json({ error: 'Solo se pueden enviar regalos en conversaciones activas.' }, { status: 409 })
+  const otherId = match.userAId === qa.id ? match.userBId : match.userAId
+  const other = await findUser(otherId)
+  if (!other || other.role !== 'woman' || !isActive(other)) throw json({ error: 'Esta persona no puede recibir regalos ahora.' }, { status: 400 })
+  const gift = (await activeGiftCatalog()).find((item) => item.id === giftId)
+  if (!gift) throw json({ error: 'Ese regalo ya no está disponible.' }, { status: 404 })
+  const message = { id: randomUUID(), matchId: match.id, senderId: qa.id, body: `Te envió un regalo: ${gift.label}`, kind: 'gift', giftId: gift.id, createdAt: new Date() }
+  await db.insert(messages).values(message)
+  await notifyUser(otherId, { kind: 'gift', actorId: qa.id, matchId: match.id, title: `${qa.name} te envió un regalo`, body: `${gift.label}. Ábrelo en Sugar.` })
+  return { id: message.id, body: `Regalo: ${gift.label}`, kind: 'gift', mine: true, createdAt: message.createdAt.toISOString() }
+}
+
 configureAdminMessaging({
   notifyUser: (userId, notification) => notifyUser(userId, { ...notification, actorId: notification.actorId ?? undefined, matchId: notification.matchId ?? undefined } as NotificationInput),
   acceptChatRequest,
+  giftCatalog: activeGiftCatalog,
+  sendGift: sendQaGift,
 })
 
 startApiServer(handler)

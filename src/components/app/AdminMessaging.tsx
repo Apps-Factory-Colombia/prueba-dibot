@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ArrowLeft, CheckCheck, ChevronRight, Crown, LifeBuoy, MessageCircle, Search, Send, SquarePen, UserRound, Users, X } from 'lucide-react'
+import { ArrowLeft, CheckCheck, ChevronRight, Crown, Gift, LifeBuoy, MessageCircle, Search, Send, SquarePen, UserRound, Users, X } from 'lucide-react'
 import { ApiError, apiRequest } from '../../lib/api'
 
 /**
@@ -20,7 +20,8 @@ type SupportRow = { user: Person; lastMessage: { body: string; fromUser: boolean
 type SupportThread = { user: Person; messages: Array<{ id: string; body: string; fromAdmin: boolean; createdAt: string }> }
 type QaProfile = Person & { unread: number; conversations: number; lastActivityAt: string | null }
 type QaConversation = { matchId: string; status: string; direction: 'incoming' | 'outgoing' | null; other: Person; lastMessage: { body: string; mine: boolean; createdAt: string | null } | null; unread: number }
-type QaThread = { matchId: string; status: string; direction: 'incoming' | 'outgoing' | null; other: Person | null; messages: Array<{ id: string; body: string; kind: string; mine: boolean; createdAt: string }>; canSend: boolean; reason: string | null }
+type QaThread = { matchId: string; status: string; direction: 'incoming' | 'outgoing' | null; other: Person | null; messages: Array<{ id: string; body: string; kind: string; mine: boolean; createdAt: string }>; canSend: boolean; reason: string | null; canGift?: boolean; giftReason?: string | null }
+type GiftItem = { id: string; category: string; label: string; description: string }
 type Contact = Person & { matchId: string | null }
 
 type Box = 'support' | 'qa'
@@ -30,11 +31,11 @@ type QaView = { kind: 'list' } | { kind: 'profile'; qaId: string } | { kind: 'th
 const memory: {
   box: Box
   support: { view: SupportView; filter: 'unanswered' | 'unread' | 'all'; q: string }
-  qa: { view: QaView; role: 'all' | 'man' | 'woman'; q: string; onlyUnread: boolean; contactScope: 'real' | 'test'; contactQ: string }
+  qa: { view: QaView; mode: 'qa' | 'real'; role: 'all' | 'man' | 'woman'; q: string; onlyUnread: boolean; contactScope: 'real' | 'test'; contactQ: string }
 } = {
   box: 'support',
   support: { view: { kind: 'list' }, filter: 'unanswered', q: '' },
-  qa: { view: { kind: 'list' }, role: 'all', q: '', onlyUnread: false, contactScope: 'real', contactQ: '' },
+  qa: { view: { kind: 'list' }, mode: 'qa', role: 'all', q: '', onlyUnread: false, contactScope: 'real', contactQ: '' },
 }
 
 function errorText(caught: unknown, fallback: string) { return caught instanceof ApiError ? caught.message : fallback }
@@ -204,14 +205,43 @@ function QaBox({ summary, intent, onIntentConsumed, onChanged, onOpenUser }: { s
   const setView = useCallback((next: QaView) => { memory.qa.view = next; setViewState(next) }, [])
   useEffect(() => { if (intent) onIntentConsumed() }, [intent, onIntentConsumed])
 
-  if (view.kind === 'profile') return <QaProfileView qaId={view.qaId} onBack={() => { setView({ kind: 'list' }); onChanged() }} onOpenThread={(matchId) => setView({ kind: 'thread', qaId: view.qaId, matchId })} onCompose={() => setView({ kind: 'compose', qaId: view.qaId })} onChanged={onChanged} onOpenUser={onOpenUser} />
+  if (view.kind === 'profile') return <QaProfileView qaId={view.qaId} onBack={() => { setView({ kind: 'list' }); onChanged() }} onOpenThread={(matchId) => setView({ kind: 'thread', qaId: view.qaId, matchId })} onCompose={(target) => setView({ kind: 'compose', qaId: view.qaId, target })} onChanged={onChanged} onOpenUser={onOpenUser} />
   if (view.kind === 'thread') return <QaThreadView qaId={view.qaId} matchId={view.matchId} onBack={() => setView({ kind: 'profile', qaId: view.qaId })} onChanged={onChanged} onOpenUser={onOpenUser} />
-  if (view.kind === 'compose') return <QaCompose qaId={view.qaId} target={view.target} onBack={() => setView(view.target ? { kind: 'list' } : { kind: 'profile', qaId: view.qaId })} onOpenThread={(matchId) => setView({ kind: 'thread', qaId: view.qaId, matchId })} />
+  if (view.kind === 'compose') return <QaCompose qaId={view.qaId} target={view.target} onBack={() => setView({ kind: 'profile', qaId: view.qaId })} onOpenThread={(matchId) => setView({ kind: 'thread', qaId: view.qaId, matchId })} />
   if (view.kind === 'pick-sender') return <QaProfileList summary={summary} pickFor={view.target} onBack={() => setView({ kind: 'list' })} onPick={(profile) => setView({ kind: 'compose', qaId: profile.id, target: view.target })} onChanged={onChanged} />
-  return <QaProfileList summary={summary} onPick={(profile) => setView({ kind: 'profile', qaId: profile.id })} onChanged={onChanged} />
+  return <QaProfileList summary={summary} onPick={(profile) => setView({ kind: 'profile', qaId: profile.id })} onPickReal={(person) => setView({ kind: 'pick-sender', target: person })} onChanged={onChanged} />
 }
 
-function QaProfileList({ summary, pickFor, onBack, onPick, onChanged }: { summary: MessagingSummary | null; pickFor?: Person; onBack?: () => void; onPick: (profile: QaProfile) => void; onChanged: () => void }) {
+/** Todos los clientes reales: al elegir uno se escoge el perfil de prueba que le escribirá. */
+function RealClientsList({ onPick }: { onPick: (person: Person) => void }) {
+  const [role, setRole] = useState<'all' | 'man' | 'woman'>('all')
+  const [q, setQ] = useState('')
+  const debouncedQ = useDebounced(q)
+  const [rows, setRows] = useState<Person[] | null>(null)
+  const [counts, setCounts] = useState<{ all: number; man: number; woman: number } | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    apiRequest<{ data: Person[]; roleCounts: { all: number; man: number; woman: number } }>(`/api/admin/qa/real-users?role=${role}&q=${encodeURIComponent(debouncedQ)}`)
+      .then((response) => { if (!cancelled) { setRows(response.data); setCounts(response.roleCounts); setError('') } })
+      .catch((caught) => { if (!cancelled) setError(errorText(caught, 'No se pudieron cargar los clientes reales.')) })
+    return () => { cancelled = true }
+  }, [role, debouncedQ])
+  return <>
+    <SearchBox value={q} onChange={setQ} placeholder="Buscar cliente real por nombre, correo o ciudad" />
+    <div className="msg-toolbar msg-toolbar--chips"><Chips label="Tipo de cliente" value={role} onChange={setRole} options={[{ value: 'all', label: 'Todos', count: counts?.all }, { value: 'man', label: 'Hombres', count: counts?.man }, { value: 'woman', label: 'Mujeres', count: counts?.woman }]} /></div>
+    {error && <p className="form-error">{error}</p>}
+    {!rows ? <p className="chat-empty">Cargando…</p> : rows.length ? <div className="msg-list">{rows.map((row) => <button type="button" key={row.id} className="msg-row" disabled={row.status === 'suspended'} onClick={() => onPick(row)}>
+      <Avatar person={row} />
+      <span className="msg-row__copy"><span className="msg-row__top"><b>{row.name}, {row.age}</b><i className="msg-tag msg-tag--real">Real</i>{row.status === 'pending_payment' && <i className="msg-tag msg-tag--muted">Sin pago</i>}{row.status === 'suspended' && <i className="msg-tag msg-tag--muted">Suspendida</i>}</span><small>{row.role === 'man' ? 'Hombre' : 'Mujer'} · {row.city}</small><small className="msg-row__meta">{row.email}</small></span>
+      <span className="outline-button msg-small-button"><SquarePen size={13} /> Escribir</span>
+    </button>)}</div> : <div className="admin-inbox-empty"><Users size={22} /><b>No hay clientes con este filtro</b></div>}
+  </>
+}
+
+function QaProfileList({ summary, pickFor, onBack, onPick, onPickReal, onChanged }: { summary: MessagingSummary | null; pickFor?: Person; onBack?: () => void; onPick: (profile: QaProfile) => void; onPickReal?: (person: Person) => void; onChanged: () => void }) {
+  const [mode, setModeState] = useState<'qa' | 'real'>(pickFor ? 'qa' : memory.qa.mode)
+  const setMode = (next: 'qa' | 'real') => { memory.qa.mode = next; setModeState(next) }
   const forcedRole = pickFor ? (pickFor.role === 'man' ? 'woman' : 'man') : null
   const [role, setRoleState] = useState<'all' | 'man' | 'woman'>(forcedRole ?? memory.qa.role)
   const [q, setQState] = useState(pickFor ? '' : memory.qa.q)
@@ -245,8 +275,11 @@ function QaProfileList({ summary, pickFor, onBack, onPick, onChanged }: { summar
     finally { setBusy(false) }
   }
 
+  const modeTabs = !pickFor && onPickReal ? <Chips label="Lista" value={mode} onChange={setMode} options={[{ value: 'qa', label: 'Perfiles de prueba', count: counts?.all }, { value: 'real', label: 'Clientes reales' }]} /> : null
+  if (!pickFor && onPickReal && mode === 'real') return <section className="msg-pane">{modeTabs}<RealClientsList onPick={onPickReal} /></section>
   return <section className="msg-pane">
     {pickFor && <Header onBack={onBack ?? (() => undefined)} avatar={<Avatar person={pickFor} size={40} />} title={`Escribir a ${pickFor.name}`} subtitle={`Elige el perfil de prueba (${forcedRole === 'woman' ? 'mujer' : 'hombre'}) que enviará el mensaje`} />}
+    {modeTabs}
     <SearchBox value={q} onChange={setQ} placeholder="Buscar perfil de prueba" />
     <div className="msg-toolbar msg-toolbar--chips">
       {!pickFor && <Chips label="Tipo de perfil" value={role} onChange={setRole} options={[{ value: 'all', label: 'Todos', count: counts?.all }, { value: 'man', label: 'Hombres', count: counts?.man }, { value: 'woman', label: 'Mujeres', count: counts?.woman }]} />}
@@ -276,7 +309,35 @@ function PremiumSwitch({ profile, onChanged }: { profile: Person; onChanged: (va
   return <div className="msg-premium"><button type="button" role="switch" aria-checked={profile.qaPremium} className={profile.qaPremium ? 'msg-premium__switch is-on' : 'msg-premium__switch'} disabled={busy} onClick={() => void toggle()}><Crown size={14} /> {profile.qaPremium ? 'Premium de prueba activo' : 'Activar Premium de prueba'}</button><small>{profile.qaPremium ? 'Regalos, chat ilimitado y contacto sin pagar.' : 'Sin Premium, esta cuenta tiene los límites normales.'}</small>{error && <p className="form-error">{error}</p>}</div>
 }
 
-function QaProfileView({ qaId, onBack, onOpenThread, onCompose, onChanged, onOpenUser }: { qaId: string; onBack: () => void; onOpenThread: (matchId: string) => void; onCompose: () => void; onChanged: () => void; onOpenUser: (userId: string) => void }) {
+/** Clientes reales del otro tipo para que el perfil de prueba les escriba directamente (sin esperar a que ellos escriban). */
+function QaRealContacts({ qaId, onOpenThread, onCompose }: { qaId: string; onOpenThread: (matchId: string) => void; onCompose: (target: Person) => void }) {
+  const [q, setQ] = useState('')
+  const debouncedQ = useDebounced(q)
+  const [rows, setRows] = useState<Contact[] | null>(null)
+  const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    apiRequest<{ data: Contact[] }>(`/api/admin/qa/profiles/${qaId}/contacts?scope=real&q=${encodeURIComponent(debouncedQ)}`)
+      .then((response) => { if (!cancelled) { setRows(response.data); setError('') } })
+      .catch((caught) => { if (!cancelled) setError(errorText(caught, 'No se pudieron cargar los clientes reales.')) })
+    return () => { cancelled = true }
+  }, [qaId, debouncedQ])
+  const visible = rows ? (expanded || q ? rows : rows.slice(0, 15)) : null
+  return <>
+    <h3 className="msg-section-title">Clientes reales {rows && <span>{rows.length}</span>}</h3>
+    <SearchBox value={q} onChange={setQ} placeholder="Buscar cliente real" />
+    {error && <p className="form-error">{error}</p>}
+    {!visible ? <p className="chat-empty">Cargando…</p> : visible.length ? <div className="msg-list">{visible.map((row) => <button type="button" key={row.id} className="msg-row" onClick={() => (row.matchId ? onOpenThread(row.matchId) : onCompose(row))}>
+      <Avatar person={row} />
+      <span className="msg-row__copy"><span className="msg-row__top"><b>{row.name}, {row.age}</b>{row.matchId ? <i className="msg-tag">Ya conversan</i> : <i className="msg-tag msg-tag--real">Real</i>}{row.status === 'pending_payment' && <i className="msg-tag msg-tag--muted">Sin pago</i>}</span><small>{row.city}</small><small className="msg-row__meta">{row.email}</small></span>
+      <span className="outline-button msg-small-button">{row.matchId ? <><MessageCircle size={13} /> Abrir</> : <><SquarePen size={13} /> Escribir</>}</span>
+    </button>)}</div> : <div className="admin-inbox-empty"><Users size={22} /><b>No hay clientes reales disponibles</b><span>Aparecen las cuentas reales del otro tipo de perfil, sin bloqueos.</span></div>}
+    {rows && !expanded && !q && rows.length > 15 && <button type="button" className="text-button" onClick={() => setExpanded(true)}>Ver los {rows.length} clientes</button>}
+  </>
+}
+
+function QaProfileView({ qaId, onBack, onOpenThread, onCompose, onChanged, onOpenUser }: { qaId: string; onBack: () => void; onOpenThread: (matchId: string) => void; onCompose: (target?: Person) => void; onChanged: () => void; onOpenUser: (userId: string) => void }) {
   const [data, setData] = useState<{ profile: Person; conversations: QaConversation[] } | null>(null)
   const [error, setError] = useState('')
   const load = useCallback(async () => {
@@ -291,7 +352,7 @@ function QaProfileView({ qaId, onBack, onOpenThread, onCompose, onChanged, onOpe
   const profile = data?.profile
   const pending = data?.conversations.filter((item) => item.unread > 0).length ?? 0
   return <section className="msg-pane">
-    <Header onBack={onBack} avatar={<Avatar person={profile ?? null} size={44} />} title={profile ? `Actuando como ${profile.name}` : 'Cargando…'} subtitle={profile ? `${profile.role === 'man' ? 'Hombre' : 'Mujer'}, ${profile.age} · ${profile.city}${profile.status !== 'active' ? ' · Suspendida' : ''}` : undefined} actions={profile && <><button type="button" className="outline-button msg-small-button" onClick={() => onOpenUser(profile.id)}><UserRound size={14} /> Ficha</button><button type="button" className="button button--primary msg-small-button" onClick={onCompose} disabled={profile.status !== 'active'}><SquarePen size={14} /> Nuevo</button></>} />
+    <Header onBack={onBack} avatar={<Avatar person={profile ?? null} size={44} />} title={profile ? `Actuando como ${profile.name}` : 'Cargando…'} subtitle={profile ? `${profile.role === 'man' ? 'Hombre' : 'Mujer'}, ${profile.age} · ${profile.city}${profile.status !== 'active' ? ' · Suspendida' : ''}` : undefined} actions={profile && <><button type="button" className="outline-button msg-small-button" onClick={() => onOpenUser(profile.id)}><UserRound size={14} /> Ficha</button><button type="button" className="button button--primary msg-small-button" onClick={() => onCompose()} disabled={profile.status !== 'active'}><SquarePen size={14} /> Nuevo</button></>} />
     {profile && <PremiumSwitch profile={profile} onChanged={(value) => { setData((current) => current ? { ...current, profile: { ...current.profile, qaPremium: value, status: value ? 'active' : current.profile.status } } : current); onChanged() }} />}
     {error && <p className="form-error">{error}</p>}
     <h3 className="msg-section-title">Conversaciones {pending > 0 && <span>{pending} con mensajes nuevos</span>}</h3>
@@ -299,7 +360,8 @@ function QaProfileView({ qaId, onBack, onOpenThread, onCompose, onChanged, onOpe
       <Avatar person={item.other} />
       <span className="msg-row__copy"><span className="msg-row__top"><b>{item.other.name}, {item.other.age}</b>{item.other.isTestAccount ? <i className="msg-tag">QA</i> : <i className="msg-tag msg-tag--real">Real</i>}{item.status === 'request' && <i className="msg-tag msg-tag--gold">{item.direction === 'incoming' ? 'Solicitud recibida' : 'Solicitud enviada'}</i>}<time>{when(item.lastMessage?.createdAt)}</time></span><small>{item.lastMessage ? `${item.lastMessage.mine ? 'Tú: ' : ''}${item.lastMessage.body}` : 'Sin mensajes todavía'}</small></span>
       {item.unread > 0 ? <span className="admin-unread-badge">{item.unread}</span> : <ChevronRight size={16} />}
-    </button>)}</div> : <div className="admin-inbox-empty"><MessageCircle size={22} /><b>Este perfil aún no tiene conversaciones</b><span>Toca Nuevo para escribir a cualquier usuario.</span></div>}
+    </button>)}</div> : <div className="admin-inbox-empty"><MessageCircle size={22} /><b>Este perfil aún no tiene conversaciones</b><span>Escribe a cualquier cliente real de la lista de abajo o toca Nuevo.</span></div>}
+    {profile && profile.status === 'active' && <QaRealContacts qaId={qaId} onOpenThread={onOpenThread} onCompose={(target) => onCompose(target)} />}
   </section>
 }
 
@@ -316,17 +378,42 @@ function QaThreadView({ qaId, matchId, onBack, onChanged, onOpenUser }: { qaId: 
     return () => window.clearInterval(timer)
   }, [load])
   const other = thread?.other
+  const [giftOpen, setGiftOpen] = useState(false)
+  const [catalog, setCatalog] = useState<GiftItem[] | null>(null)
+  const [giftBusy, setGiftBusy] = useState('')
+  const openGifts = async () => {
+    setGiftOpen((value) => !value)
+    if (catalog) return
+    try { setCatalog((await apiRequest<{ data: GiftItem[] }>('/api/admin/qa/gifts')).data) }
+    catch (caught) { setError(errorText(caught, 'No se pudo cargar el catálogo de regalos.')) }
+  }
+  const sendGift = async (gift: GiftItem) => {
+    setGiftBusy(gift.id); setError('')
+    try {
+      await apiRequest(`/api/admin/qa/profiles/${qaId}/conversations/${matchId}/gifts`, { method: 'POST', body: JSON.stringify({ giftId: gift.id }) })
+      setGiftOpen(false)
+      await load()
+    } catch (caught) { setError(errorText(caught, 'No se pudo enviar el regalo.')) }
+    finally { setGiftBusy('') }
+  }
   return <section className="msg-pane msg-pane--thread">
     <Header onBack={onBack} avatar={<Avatar person={other ?? null} size={40} />} title={other ? `${other.name}, ${other.age}` : 'Cargando…'} subtitle={other ? `${other.isTestAccount ? 'Cuenta QA' : 'Usuario real'} · ${other.city}` : undefined} actions={other && <button type="button" className="outline-button msg-small-button" onClick={() => onOpenUser(other.id)}><UserRound size={14} /> Ficha</button>} />
     <div className="msg-context"><Users size={15} /> Escribes como el perfil de prueba. {thread?.reason ?? ''}</div>
     {error && <p className="form-error">{error}</p>}
     {thread ? <Bubbles items={thread.messages.map((message) => ({ id: message.id, body: message.body, mine: message.mine, createdAt: message.createdAt, note: message.kind === 'gift' ? 'Regalo' : undefined }))} emptyText="Sin mensajes todavía." /> : <p className="chat-empty">Cargando conversación…</p>}
-    <Composer placeholder={thread && !thread.canSend ? thread.reason ?? 'No se puede escribir' : 'Escribe como el perfil de prueba…'} disabled={!thread?.canSend} onSend={async (text) => {
-      try {
-        await apiRequest(`/api/admin/qa/profiles/${qaId}/conversations/${matchId}/messages`, { method: 'POST', body: JSON.stringify({ body: text }) })
-        await load()
-      } catch (caught) { setError(errorText(caught, 'No se pudo enviar.')); throw caught }
-    }} />
+    {giftOpen && <div className="msg-gift-sheet"><header><b><Gift size={15} /> Enviar regalo a {other?.name ?? ''}</b><button type="button" className="icon-button" onClick={() => setGiftOpen(false)} aria-label="Cerrar regalos"><X size={16} /></button></header>
+      {!catalog ? <p className="chat-empty">Cargando regalos…</p> : catalog.length ? <div className="msg-gift-grid">{catalog.map((gift) => <button type="button" key={gift.id} disabled={giftBusy !== ''} onClick={() => void sendGift(gift)}><b>{giftBusy === gift.id ? 'Enviando…' : gift.label}</b><small>{gift.category}</small></button>)}</div> : <p className="chat-empty">No hay regalos activos en el catálogo.</p>}
+    </div>}
+    {thread && thread.canGift === false && thread.giftReason && other?.role === 'woman' && <p className="msg-gift-note"><Gift size={12} /> {thread.giftReason}</p>}
+    <div className="msg-composer-row">
+      {thread?.canGift && <button type="button" className="msg-gift-button" onClick={() => void openGifts()} aria-label="Enviar regalo"><Gift size={19} /></button>}
+      <Composer placeholder={thread && !thread.canSend ? thread.reason ?? 'No se puede escribir' : 'Escribe como el perfil de prueba…'} disabled={!thread?.canSend} onSend={async (text) => {
+        try {
+          await apiRequest(`/api/admin/qa/profiles/${qaId}/conversations/${matchId}/messages`, { method: 'POST', body: JSON.stringify({ body: text }) })
+          await load()
+        } catch (caught) { setError(errorText(caught, 'No se pudo enviar.')); throw caught }
+      }} />
+    </div>
   </section>
 }
 
@@ -364,7 +451,7 @@ function QaCompose({ qaId, target, onBack, onOpenThread }: { qaId: string; targe
   if (selected) return <section className="msg-pane">
     <Header onBack={() => (target ? onBack() : setSelected(null))} avatar={<Avatar person={selected} size={40} />} title={`Nuevo mensaje a ${selected.name}`} subtitle={`${selected.isTestAccount ? 'Cuenta QA' : 'Usuario real'} · ${selected.city}`} />
     {selected.matchId ? <div className="msg-context">Ya existe una conversación con esta persona. <button type="button" className="text-button" onClick={() => onOpenThread(selected.matchId!)}>Abrir conversación</button></div>
-      : <div className="msg-context">Se enviará como <b>solicitud de chat</b> (o como match directo si esta persona ya le dio me gusta al perfil). Recibirá un aviso.</div>}
+      : <div className="msg-context">Se abrirá un <b>chat directo</b> con esta persona (no necesita haber escrito antes). Recibirá un aviso en la app, push y correo.</div>}
     <label className="field-label">Primer mensaje<textarea className="text-input text-area" value={draft} maxLength={1000} onChange={(event) => setDraft(event.target.value)} placeholder="Hola, ¿cómo estás?" /></label>
     {error && <p className="form-error" role="alert">{error}</p>}
     <button type="button" className="button button--primary button--wide" disabled={busy || !draft.trim()} onClick={() => void send()}>{busy ? 'Enviando…' : <>Enviar <Send size={16} /></>}</button>
@@ -378,7 +465,7 @@ function QaCompose({ qaId, target, onBack, onOpenThread }: { qaId: string; targe
     {!rows ? <p className="chat-empty">Cargando…</p> : rows.length ? <div className="msg-list">{rows.map((row) => <button type="button" key={row.id} className="msg-row" onClick={() => (row.matchId ? onOpenThread(row.matchId) : setSelected(row))}>
       <Avatar person={row} />
       <span className="msg-row__copy"><span className="msg-row__top"><b>{row.name}, {row.age}</b>{row.matchId && <i className="msg-tag">Ya conversan</i>}</span><small>{row.city}</small><small className="msg-row__meta">{row.email}</small></span><ChevronRight size={16} />
-    </button>)}</div> : <div className="admin-inbox-empty"><Users size={22} /><b>No hay usuarios disponibles</b><span>Solo aparecen cuentas activas del otro tipo de perfil y sin bloqueos.</span></div>}
+    </button>)}</div> : <div className="admin-inbox-empty"><Users size={22} /><b>No hay usuarios disponibles</b><span>Aparecen las cuentas del otro tipo de perfil (activas o sin pago) y sin bloqueos.</span></div>}
   </section>
 }
 

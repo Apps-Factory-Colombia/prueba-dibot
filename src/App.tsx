@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertTriangle, ArrowLeft, Crown, Flag, ArrowRight, ArrowUp, BadgeCheck, Check, ChevronRight, Coffee, Compass, CreditCard, Eye, EyeOff, Flower2, Footprints, Gem, Gift, Heart, ImagePlus, LogOut, MapPin, MessageCircle, MessageSquare, Pencil, Plane, Plus, Search, Send, ShieldCheck, Shirt, ShoppingBag, Briefcase, Sparkles, Star, Trash2, UserRound, Wallet, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Crown, Flag, ArrowRight, ArrowUp, BadgeCheck, Check, ChevronRight, Coffee, Compass, CreditCard, Eye, EyeOff, Flower2, Footprints, Gem, Gift, Heart, ImagePlus, LogOut, MapPin, MessageCircle, MessageSquare, Pencil, Plane, Plus, Search, Send, ShieldCheck, Shirt, ShoppingBag, Briefcase, Sparkles, Star, Trash2, UserRound, Users, Wallet, X } from 'lucide-react'
 import { ApiError, apiRequest, photoFor, type BackendPhoto, type BackendUser, type Offer } from './lib/api'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
@@ -19,7 +19,8 @@ type AuthMode = 'register' | 'login'
 type ProfileIdentity = 'woman' | 'man' | 'prefer-not-to-say'
 type RegistrationDraft = { step?: number; role?: 'man' | 'woman' | null; profileIdentity?: ProfileIdentity | null; name?: string | null; age?: number | null; city?: string | null; bio?: string | null; ageConfirmed?: boolean; occupation?: string | null; salary?: string | null }
 type LegalKind = 'terms' | 'privacy' | 'delete' | 'child-safety'
-type Match = { id: string; createdAt: string | null; user: BackendUser; status?: 'mutual' | 'request'; direction?: 'incoming' | 'outgoing' | null; lastMessage?: { body: string; senderId: string; createdAt: string | null } | null }
+type Match = { id: string; createdAt: string | null; user: BackendUser; status?: 'mutual' | 'request'; direction?: 'incoming' | 'outgoing' | null; unread?: number; lastActivityAt?: string | null; lastMessage?: { body: string; senderId: string; createdAt: string | null } | null }
+type ChatsSummary = { unreadMessages: number; unreadConversations: number; latest: { id: string; matchId: string; senderId: string; senderName: string; senderPhoto: string | null; body: string; createdAt: string } | null }
 type LikedProfile = BackendUser & { likedAt?: string | null }
 type AppNotification = { id: string; kind: string; title: string; body: string; matchId: string | null; actorId: string | null; actorName: string | null; actorPhoto: string | null; readAt: string | null; createdAt: string | null }
 type ChatMessage = { id: string; matchId: string; senderId: string; body: string; createdAt: string; kind?: string; giftId?: string | null }
@@ -643,7 +644,7 @@ function ChatRequestSheet({ target, onClose, onSent }: { target: BackendUser; on
   </div>, document.body)
 }
 
-function ProfileDetailsModal({ profile, photos, photoIndex, onPhotoChange, onClose, onPass, onLike }: { profile: BackendUser; photos: string[]; photoIndex: number; onPhotoChange: (index: number) => void; onClose: () => void; onPass: () => void; onLike: () => void }) {
+function ProfileDetailsModal({ profile, photos, photoIndex, onPhotoChange, onClose, onPass, onLike, onChat }: { profile: BackendUser; photos: string[]; photoIndex: number; onPhotoChange: (index: number) => void; onClose: () => void; onPass?: () => void; onLike?: () => void; onChat?: () => void }) {
   const currentPhoto = photos[photoIndex] ?? photos[0] ?? photoFor(profile)
   return createPortal(<div className="overlay overlay--profile-detail" onClick={onClose}>
     <section className="profile-detail" role="dialog" aria-modal="true" aria-labelledby="profile-detail-title" onClick={(event) => event.stopPropagation()}>
@@ -661,7 +662,8 @@ function ProfileDetailsModal({ profile, photos, photoIndex, onPhotoChange, onClo
         {profile.role === 'man' && <div className="profile-detail__facts">{profile.occupation && <p><Briefcase size={16} /> {profile.occupation}</p>}{profile.salaryRange && <p><Wallet size={16} /> {profile.salaryRange}</p>}</div>}
         <section className="profile-detail__bio"><h3>Sobre {profile.name}</h3><p>{profile.bio || 'Busca una conexión auténtica.'}</p></section>
       </div>
-      <footer className="profile-detail__actions"><button type="button" className="decision decision--pass" onClick={onPass} aria-label="Pasar"><X size={23} /></button><button type="button" className="decision decision--like" onClick={onLike} aria-label="Me gusta"><Heart size={25} fill="currentColor" /></button></footer>
+      {onPass && onLike ? <footer className="profile-detail__actions"><button type="button" className="decision decision--pass" onClick={onPass} aria-label="Pasar"><X size={23} /></button><button type="button" className="decision decision--like" onClick={onLike} aria-label="Me gusta"><Heart size={25} fill="currentColor" /></button></footer>
+        : onChat ? <footer className="profile-detail__actions profile-detail__actions--chat"><button type="button" className="button button--primary button--wide" onClick={onChat}><MessageCircle size={17} /> Enviar mensaje</button></footer> : null}
     </section>
   </div>, document.body)
 }
@@ -683,7 +685,14 @@ function Matches({ onSelect, onDiscover, onMatch }: { onSelect: (match: Match) =
   useEffect(() => {
     void load()
     void apiRequest('/api/notifications/read', { method: 'POST', body: JSON.stringify({ kinds: ['like', 'match'] }) }).then(() => window.dispatchEvent(new Event('sugar:notifications-changed'))).catch(() => undefined)
+    // Se actualiza sola: nuevos matches, me gusta y mensajes aparecen sin recargar la app.
+    const timer = window.setInterval(() => void load(), 15_000)
+    const onChanged = () => void load()
+    window.addEventListener('sugar:chats-changed', onChanged)
+    return () => { window.clearInterval(timer); window.removeEventListener('sugar:chats-changed', onChanged) }
   }, [load])
+  const [matchDetail, setMatchDetail] = useState<Match | null>(null)
+  const [matchDetailPhoto, setMatchDetailPhoto] = useState(0)
   const respond = async (profile: LikedProfile, action: 'like' | 'pass') => {
     if (busyId) return
     setBusyId(profile.id); setError('')
@@ -707,10 +716,11 @@ function Matches({ onSelect, onDiscover, onMatch }: { onSelect: (match: Match) =
           <div className="like-card__actions"><button type="button" className="like-card__pass" onClick={() => void respond(profile, 'pass')} disabled={busyId === profile.id} aria-label={`Pasar a ${profile.name}`}><X size={18} /></button><button type="button" className="like-card__like" onClick={() => void respond(profile, 'like')} disabled={busyId === profile.id} aria-label={`Me gusta ${profile.name}`}><Heart size={18} fill="currentColor" /></button></div>
         </article>)}</div>
       </section>}
-      {matches.length ? <div className="list-card">{matches.map((match) => <button className="list-row" key={match.id} onClick={() => onSelect(match)}><img src={photoFor(match.user)} alt={match.user.name} /><span><b>{match.user.name}, {match.user.age}</b><small><MapPin size={12} /> {match.user.city}</small></span><ChevronRight size={18} /></button>)}</div>
+      {matches.length ? <div className="list-card">{matches.map((match) => <div className={(match.unread ?? 0) > 0 ? 'list-row list-row--split is-unread' : 'list-row list-row--split'} key={match.id}><button type="button" className="list-row__photo" onClick={() => { setMatchDetail(match); setMatchDetailPhoto(0) }} aria-label={`Ver perfil de ${match.user.name}`}><img src={photoFor(match.user)} alt={match.user.name} /></button><button type="button" className="list-row__main" onClick={() => onSelect(match)}><span><b>{match.user.name}, {match.user.age}</b><small>{match.lastMessage ? `${match.lastMessage.senderId === match.user.id ? '' : 'Tú: '}${match.lastMessage.body}` : <><MapPin size={12} /> {match.user.city}</>}</small></span>{(match.unread ?? 0) > 0 ? <i className="chat-unread-badge">{match.unread}</i> : <ChevronRight size={18} />}</button><button type="button" className="list-row__profile" onClick={() => { setMatchDetail(match); setMatchDetailPhoto(0) }}>Ver perfil</button></div>)}</div>
         : likes.length === 0 && <Empty title="Tu próxima conexión empieza aquí" text="Explora perfiles, conecta con alguien especial y los matches aparecerán en este espacio." icon={<Heart size={27} />} action={<button className="button button--primary" onClick={onDiscover}>Descubrir perfiles <ArrowRight size={16} /></button>} />}
     </div>}
     {detail && <ProfileDetailsModal profile={detail} photos={detailPhotos.length ? detailPhotos : [photoFor(detail)]} photoIndex={detailPhoto} onPhotoChange={setDetailPhoto} onClose={() => setDetail(null)} onPass={() => { const profile = detail; setDetail(null); void respond(profile, 'pass') }} onLike={() => { const profile = detail; setDetail(null); void respond(profile, 'like') }} />}
+    {matchDetail && <ProfileDetailsModal profile={matchDetail.user} photos={matchDetail.user.photos?.map((photo) => photo.url).filter(Boolean).length ? matchDetail.user.photos!.map((photo) => photo.url).filter(Boolean) : [photoFor(matchDetail.user)]} photoIndex={matchDetailPhoto} onPhotoChange={setMatchDetailPhoto} onClose={() => setMatchDetail(null)} onChat={() => { const match = matchDetail; setMatchDetail(null); onSelect(match) }} />}
   </section>
 }
 
@@ -736,17 +746,47 @@ function Chats({ user, selected, supportSelected, onBack, onSelect, onSupportSel
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const supportEndRef = useRef<HTMLDivElement | null>(null)
   const selectedMatchId = selected?.id
-  useEffect(() => { apiRequest<{ data: Match[] }>('/api/matches').then((response) => setMatches(response.data)).catch(() => setMatches([])).finally(() => setLoading(false)) }, [])
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [profilePhoto, setProfilePhoto] = useState(0)
+  // Bandeja de chats: se actualiza sola cada 10 s y cuando llega un aviso (push o nuevo mensaje).
+  const loadList = useCallback(async () => {
+    try { setMatches((await apiRequest<{ data: Match[] }>('/api/matches')).data) } catch { /* se conserva la lista anterior */ } finally { setLoading(false) }
+  }, [])
+  useEffect(() => {
+    if (selectedMatchId || supportSelected) return
+    void loadList()
+    const timer = window.setInterval(() => void loadList(), 10_000)
+    const onChanged = () => void loadList()
+    window.addEventListener('sugar:chats-changed', onChanged)
+    return () => { window.clearInterval(timer); window.removeEventListener('sugar:chats-changed', onChanged) }
+  }, [loadList, selectedMatchId, supportSelected])
+  // Conversación abierta: los mensajes nuevos aparecen solos (cada 5 s o al recibir un aviso).
+  const knownMessageIds = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!selectedMatchId) return
     let cancelled = false
+    knownMessageIds.current = new Set()
     setMessageAccessLoaded(false)
     setCanSendMessage(false)
-    apiRequest<{ data: ChatMessage[]; canSendMessage?: boolean; direction?: 'incoming' | 'outgoing' | null }>(`/api/matches/${selectedMatchId}/messages`)
-      .then((response) => { if (!cancelled) { setMessages(response.data); setMessagesMatchId(selectedMatchId); setCanSendMessage(response.canSendMessage !== false); setRequestState(response.direction ?? null) } })
-      .catch(() => { if (!cancelled) { setMessages([]); setCanSendMessage(true) } })
-      .finally(() => { if (!cancelled) setMessageAccessLoaded(true) })
-    return () => { cancelled = true }
+    const fetchThread = async (initial: boolean) => {
+      try {
+        const response = await apiRequest<{ data: ChatMessage[]; canSendMessage?: boolean; direction?: 'incoming' | 'outgoing' | null }>(`/api/matches/${selectedMatchId}/messages`)
+        if (cancelled) return
+        const fresh = response.data.some((message) => !knownMessageIds.current.has(message.id))
+        knownMessageIds.current = new Set(response.data.map((message) => message.id))
+        if (initial || fresh) {
+          setMessages(response.data); setMessagesMatchId(selectedMatchId)
+          window.dispatchEvent(new Event('sugar:notifications-changed'))
+        }
+        setCanSendMessage(response.canSendMessage !== false); setRequestState(response.direction ?? null)
+      } catch { if (!cancelled && initial) { setMessages([]); setCanSendMessage(true) } }
+      finally { if (!cancelled && initial) setMessageAccessLoaded(true) }
+    }
+    void fetchThread(true)
+    const timer = window.setInterval(() => void fetchThread(false), 5_000)
+    const onChanged = () => void fetchThread(false)
+    window.addEventListener('sugar:chats-changed', onChanged)
+    return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener('sugar:chats-changed', onChanged) }
   }, [selectedMatchId, user.id, user.status, user.plan, user.weeklyAccessUntil, user.premiumUntil])
   useEffect(() => { if (!supportSelected) return; apiRequest<{ data: SupportMessage[] }>(`/api/support/${user.id}/messages`).then((response) => setSupportMessages(response.data)).catch(() => setSupportMessages([])) }, [supportSelected, user.id])
   useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }) }, [messages, messagesMatchId, selectedMatchId])
@@ -758,6 +798,7 @@ function Chats({ user, selected, supportSelected, onBack, onSelect, onSupportSel
     try {
       const response = await apiRequest<{ data: ChatMessage & { offer?: Offer; canSendMessage?: boolean } }>(`/api/matches/${selectedMatchId}/messages`, { method: 'POST', body: JSON.stringify({ body: draft.trim() }) })
       setMessagesMatchId(selectedMatchId)
+      knownMessageIds.current.add(response.data.id)
       setMessages((current) => [...current, response.data])
       setCanSendMessage(response.data.canSendMessage !== false)
       if (requestState === 'incoming') setRequestState(null)
@@ -788,13 +829,13 @@ function Chats({ user, selected, supportSelected, onBack, onSelect, onSupportSel
   }
   const sendSupport = async () => { if (!supportDraft.trim() || supportSending) return; setSupportSending(true); try { const response = await apiRequest<{ data: SupportMessage }>(`/api/support/${user.id}/messages`, { method: 'POST', body: JSON.stringify({ body: supportDraft.trim() }) }); setSupportMessages((current) => [...current, response.data]); setSupportDraft('') } catch { /* The chat remains usable if the request fails. */ } finally { setSupportSending(false) } }
   if (supportSelected) return <section className="chat-screen chat-screen--support"><header className="chat-header"><button className="icon-button" onClick={onBack} aria-label="Volver"><ArrowLeft size={19} /></button><div><b>Soporte Sugar</b><small><i className="live-dot" /> Estamos para ayudarte</small></div></header><div className="chat-profile chat-profile--support"><span className="support-avatar"><ShieldCheck size={21} /></span><span>Atención personalizada</span></div><div className="messages" aria-live="polite">{supportMessages.length ? supportMessages.map((message) => <div className={message.senderRole === 'user' ? 'message message--me' : 'message'} key={message.id}>{message.body}<small>{new Date(message.createdAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</small></div>) : <p className="chat-empty">Escribe a nuestro equipo y te responderemos aquí.</p>}<div ref={supportEndRef} /></div><form className="composer" onSubmit={(event) => { event.preventDefault(); void sendSupport() }}><input value={supportDraft} onChange={(event) => setSupportDraft(event.target.value)} placeholder="Escribe a soporte…" aria-label="Mensaje para soporte" /><button className="send-button" type="submit" disabled={supportSending || !supportDraft.trim()} aria-label="Enviar">{supportSending ? <span className="send-spinner" aria-hidden="true" /> : <Send size={17} />}</button></form></section>
-  if (selected) return <section className="chat-screen"><header className="chat-header"><button className="icon-button" onClick={onBack} aria-label="Volver"><ArrowLeft size={19} /></button><div><b>{selected.user.name}</b><small><i className="live-dot" /> Conversación privada</small></div><button className="text-button chat-safety" onClick={() => setSafetyTarget(selected.user)}>Seguridad</button></header><div className="chat-profile"><img src={photoFor(selected.user)} alt={selected.user.name} /><span>{selected.user.name}, {selected.user.age}</span></div><div className="messages" aria-live="polite">{visibleMessages.length ? visibleMessages.map((message) => message.kind === 'gift' ? <GiftBubble key={message.id} message={message} gift={catalog.find((item) => item.id === message.giftId)} mine={message.senderId !== selected.user.id} partnerName={selected.user.name} /> : <div className={message.senderId === selected.user.id ? 'message' : 'message message--me'} key={message.id}>{message.body}<small>{new Date(message.createdAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</small></div>) : <p className="chat-empty">Escribe el primer mensaje y empieza la conversación.</p>}<div ref={messagesEndRef} /></div>{requestState === 'incoming' && messageAccessLoaded && <div className="chat-request-banner"><p><b>{selected.user.name} quiere conversar contigo.</b> Acepta para hacer match o responde directamente.</p><div><button type="button" className="button button--primary" onClick={() => void respondRequest('accept')} disabled={requestBusy}><Check size={16} /> Aceptar</button><button type="button" className="outline-button" onClick={() => void respondRequest('decline')} disabled={requestBusy}>Ignorar</button></div></div>}{sendError && <p className="form-error">{sendError}</p>}{requestState === 'outgoing' && messageAccessLoaded ? <div className="chat-limit chat-limit--pending"><p>Tu solicitud fue enviada a {selected.user.name}. Te avisaremos cuando la acepte para que sigan conversando.</p></div> : !canSendMessage && messageAccessLoaded ? <div className="chat-limit"><p>Tu primer mensaje ya fue enviado. Activa el Paquete semanal para seguir conversando sin límites.</p><button type="button" className="button button--primary" onClick={() => setChatOffer(weeklyPlanOffer)}>Ver paquete · $49 MXN</button></div> : <form className="composer" onSubmit={(event) => { event.preventDefault(); void send() }}>{user.role === 'man' && !requestState && <button type="button" className="gift-button" onClick={() => setGiftOpen(true)} aria-label="Enviar regalo"><Gift size={19} /></button>}<input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Escribe un mensaje…" aria-label="Mensaje" disabled={!messageAccessLoaded || sending} /><button className="send-button" type="submit" disabled={!messageAccessLoaded || sending || !draft.trim()} aria-label="Enviar">{sending ? <span className="send-spinner" aria-hidden="true" /> : <Send size={17} />}</button></form>}{safetyTarget && <SafetyModal target={selected.user} matchId={selected.id} messageOptions={visibleMessages.filter((message) => message.senderId === selected.user.id && message.kind !== 'gift').slice(-20).reverse().map((message) => ({ id: message.id, body: message.body, createdAt: message.createdAt }))} onClose={() => setSafetyTarget(null)} onDone={() => { setSafetyTarget(null); onBack() }} />}{giftOpen && <GiftSheet match={selected} catalog={catalog} onClose={() => setGiftOpen(false)} onSent={(message) => { setGiftOpen(false); setMessagesMatchId(selected.id); setMessages((current) => [...current, message]) }} />}{chatOffer && <OfferModal offer={chatOffer} onClose={() => setChatOffer(null)} onUserUpdated={(updated) => { onUserUpdated(updated); setChatOffer(null) }} />}</section>
+  if (selected) return <section className="chat-screen"><header className="chat-header"><button className="icon-button" onClick={onBack} aria-label="Volver"><ArrowLeft size={19} /></button><button type="button" className="chat-header__person" onClick={() => { setProfilePhoto(0); setProfileOpen(true) }} aria-label={`Ver perfil de ${selected.user.name}`}><b>{selected.user.name}</b><small><i className="live-dot" /> Toca para ver su perfil</small></button><button className="text-button chat-safety" onClick={() => setSafetyTarget(selected.user)}>Seguridad</button></header><button type="button" className="chat-profile chat-profile--button" onClick={() => { setProfilePhoto(0); setProfileOpen(true) }}><img src={photoFor(selected.user)} alt={selected.user.name} /><span>{selected.user.name}, {selected.user.age}</span><span className="chat-profile__open">Ver perfil y fotos <ChevronRight size={14} /></span></button><div className="messages" aria-live="polite">{visibleMessages.length ? visibleMessages.map((message) => message.kind === 'gift' ? <GiftBubble key={message.id} message={message} gift={catalog.find((item) => item.id === message.giftId)} mine={message.senderId !== selected.user.id} partnerName={selected.user.name} /> : <div className={message.senderId === selected.user.id ? 'message' : 'message message--me'} key={message.id}>{message.body}<small>{new Date(message.createdAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</small></div>) : <p className="chat-empty">Escribe el primer mensaje y empieza la conversación.</p>}<div ref={messagesEndRef} /></div>{requestState === 'incoming' && messageAccessLoaded && <div className="chat-request-banner"><p><b>{selected.user.name} quiere conversar contigo.</b> Acepta para hacer match o responde directamente.</p><div><button type="button" className="button button--primary" onClick={() => void respondRequest('accept')} disabled={requestBusy}><Check size={16} /> Aceptar</button><button type="button" className="outline-button" onClick={() => void respondRequest('decline')} disabled={requestBusy}>Ignorar</button></div></div>}{sendError && <p className="form-error">{sendError}</p>}{requestState === 'outgoing' && messageAccessLoaded ? <div className="chat-limit chat-limit--pending"><p>Tu solicitud fue enviada a {selected.user.name}. Te avisaremos cuando la acepte para que sigan conversando.</p></div> : !canSendMessage && messageAccessLoaded ? <div className="chat-limit"><p>Tu primer mensaje ya fue enviado. Activa el Paquete semanal para seguir conversando sin límites.</p><button type="button" className="button button--primary" onClick={() => setChatOffer(weeklyPlanOffer)}>Ver paquete · $49 MXN</button></div> : <form className="composer" onSubmit={(event) => { event.preventDefault(); void send() }}>{user.role === 'man' && !requestState && <button type="button" className="gift-button" onClick={() => setGiftOpen(true)} aria-label="Enviar regalo"><Gift size={19} /></button>}<input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Escribe un mensaje…" aria-label="Mensaje" disabled={!messageAccessLoaded || sending} /><button className="send-button" type="submit" disabled={!messageAccessLoaded || sending || !draft.trim()} aria-label="Enviar">{sending ? <span className="send-spinner" aria-hidden="true" /> : <Send size={17} />}</button></form>}{safetyTarget && <SafetyModal target={selected.user} matchId={selected.id} messageOptions={visibleMessages.filter((message) => message.senderId === selected.user.id && message.kind !== 'gift').slice(-20).reverse().map((message) => ({ id: message.id, body: message.body, createdAt: message.createdAt }))} onClose={() => setSafetyTarget(null)} onDone={() => { setSafetyTarget(null); onBack() }} />}{giftOpen && <GiftSheet match={selected} catalog={catalog} onClose={() => setGiftOpen(false)} onSent={(message) => { setGiftOpen(false); setMessagesMatchId(selected.id); setMessages((current) => [...current, message]) }} />}{chatOffer && <OfferModal offer={chatOffer} onClose={() => setChatOffer(null)} onUserUpdated={(updated) => { onUserUpdated(updated); setChatOffer(null) }} />}{profileOpen && <ProfileDetailsModal profile={selected.user} photos={selected.user.photos?.map((photo) => photo.url).filter(Boolean).length ? selected.user.photos!.map((photo) => photo.url).filter(Boolean) : [photoFor(selected.user)]} photoIndex={profilePhoto} onPhotoChange={setProfilePhoto} onClose={() => setProfileOpen(false)} />}</section>
   return <section className="screen chats-screen"><PageTitle icon={<MessageSquare size={14} />} eyebrow="Tu bandeja" title="Chats" subtitle="Habla con tus matches y con nuestro equipo." /><div className="list-card chat-support-card"><button className="list-row chat-support-row" onClick={onSupportSelect} disabled={!onSupportSelect}><span className="support-avatar"><ShieldCheck size={21} /></span><span><b>Soporte Sugar</b><small>Estamos disponibles para ayudarte</small></span><span className="support-online">En línea</span><ChevronRight size={18} /></button></div>{loading ? <Loading /> : matches.length ? <div className="chat-sections">{(() => {
     const incoming = matches.filter((match) => match.status === 'request' && match.direction === 'incoming')
     const outgoing = matches.filter((match) => match.status === 'request' && match.direction === 'outgoing')
     const mutual = matches.filter((match) => (match.status ?? 'mutual') === 'mutual')
     const preview = (match: Match, fallback: string) => match.lastMessage ? `${match.lastMessage.senderId === user.id ? 'Tú: ' : ''}${match.lastMessage.body}` : fallback
-    const row = (match: Match, fallback: string, badge?: string) => <button className="list-row" key={match.id} onClick={() => onSelect?.(match)}><img src={photoFor(match.user)} alt={match.user.name} /><span><b>{match.user.name}</b><small>{preview(match, fallback)}</small></span>{badge && <span className="chat-request-pill">{badge}</span>}<ChevronRight size={18} /></button>
+    const row = (match: Match, fallback: string, badge?: string) => <button className={(match.unread ?? 0) > 0 ? 'list-row is-unread' : 'list-row'} key={match.id} onClick={() => onSelect?.(match)}><img src={photoFor(match.user)} alt={match.user.name} /><span><b>{match.user.name}</b><small>{preview(match, fallback)}</small></span>{badge && <span className="chat-request-pill">{badge}</span>}{(match.unread ?? 0) > 0 ? <i className="chat-unread-badge" aria-label={`${match.unread} mensajes sin leer`}>{match.unread}</i> : <ChevronRight size={18} />}</button>
     return <>
       {incoming.length > 0 && <><h2 className="chat-section-title">Solicitudes de mensaje <span>{incoming.length}</span></h2><div className="list-card">{incoming.map((match) => row(match, 'Quiere conversar contigo', 'Nueva'))}</div></>}
       {mutual.length > 0 && <><h2 className="chat-section-title">Conversaciones</h2><div className="list-card">{mutual.map((match) => row(match, 'Abre el match para conversar'))}</div></>}
@@ -1238,7 +1279,7 @@ function BillingPanel({ user, onUserUpdated }: { user: BackendUser; onUserUpdate
 
   const isPremium = summary?.plan === 'premium_gifts_199_mxn'
   const isWeekly = summary?.plan === 'weekly_49_mxn'
-  const weeklyEligible = !(user.role === 'man' && user.age >= 35)
+  const weeklyEligible = !(user.role === 'man' && (user.age >= 50 || user.plan === 'free_35_plus' || user.plan === 'free_50_plus'))
   const endsAt = billingDate(summary?.endsAt ?? null)
   return <section className="billing-card" aria-label="Tu plan y facturación">
     <header className="billing-card__header"><span className="billing-card__icon"><Wallet size={19} /></span><div><small>PLAN Y FACTURACIÓN</small><h2>{loading ? <span className="sr-only">Consultando tu plan</span> : summary?.planName ?? 'Estado de tu plan'}</h2></div><span className={`billing-mode billing-mode--${summary?.mode ?? 'test'}`}>{summary?.mode === 'live' ? 'Producción' : 'Test'}</span></header>
@@ -1287,33 +1328,59 @@ function Shell({ user, onLogout, onUserUpdated, onAccountDeleted }: { user: Back
   const [giftRefresh, setGiftRefresh] = useState(0)
   const [unreadByKind, setUnreadByKind] = useState<Record<string, number>>({})
   const [toast, setToast] = useState<AppNotification | null>(null)
+  const [chatsSummary, setChatsSummary] = useState<ChatsSummary | null>(null)
   const seenNotifications = useRef<Set<string> | null>(null)
+  const lastChatMessageId = useRef<string | null | undefined>(undefined)
+  const openMatchIdRef = useRef<string | null>(null)
   const toastTimer = useRef<number | null>(null)
-  // Avisos dentro de la app: "Le gustas a X", nuevos matches y solicitudes de chat.
+  useEffect(() => { openMatchIdRef.current = selected?.id ?? null }, [selected])
+  const showToast = useCallback((item: AppNotification) => {
+    setToast(item)
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 7000)
+  }, [])
+  // Avisos dentro de la app: "Le gustas a X", matches, solicitudes, regalos y mensajes nuevos.
   const refreshNotifications = useCallback(async () => {
     try {
-      const response = await apiRequest<{ data: AppNotification[]; unreadByKind: Record<string, number> }>('/api/notifications')
+      const response = await apiRequest<{ data: AppNotification[]; unreadByKind: Record<string, number>; chats?: ChatsSummary }>('/api/notifications')
       setUnreadByKind(response.unreadByKind ?? {})
       const firstLoad = seenNotifications.current === null
       const seen = seenNotifications.current ?? new Set<string>()
-      const fresh = response.data.filter((item) => !seen.has(item.id) && !item.readAt && ['like', 'match', 'chat_request'].includes(item.kind))
+      const fresh = response.data.filter((item) => !seen.has(item.id) && !item.readAt && ['like', 'match', 'chat_request', 'gift'].includes(item.kind))
       response.data.forEach((item) => seen.add(item.id))
       seenNotifications.current = seen
-      if (!firstLoad && fresh[0]) {
-        setToast(fresh[0])
-        if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
-        toastTimer.current = window.setTimeout(() => setToast(null), 6000)
+      const chats = response.chats ?? null
+      setChatsSummary(chats)
+      const latestId = chats?.latest?.id ?? null
+      const chatChanged = lastChatMessageId.current !== undefined && latestId !== lastChatMessageId.current
+      lastChatMessageId.current = latestId
+      if (chatChanged || fresh.length) window.dispatchEvent(new Event('sugar:chats-changed'))
+      if (!firstLoad && fresh[0]) showToast(fresh[0])
+      else if (chatChanged && chats?.latest && chats.latest.matchId !== openMatchIdRef.current) {
+        const latest = chats.latest
+        showToast({ id: latest.id, kind: 'message', title: `Nuevo mensaje de ${latest.senderName}`, body: latest.body, matchId: latest.matchId, actorId: latest.senderId, actorName: latest.senderName, actorPhoto: latest.senderPhoto, readAt: null, createdAt: latest.createdAt })
       }
     } catch { /* Los avisos son secundarios: si fallan, la app sigue funcionando. */ }
+  }, [showToast])
+  // Abre directamente la conversación indicada (desde un push o un aviso dentro de la app).
+  const openMatchById = useCallback(async (matchId: string | null | undefined) => {
+    setSupportSelected(false)
+    setTab('chats')
+    if (!matchId) { setSelected(null); return }
+    try {
+      const match = (await apiRequest<{ data: Match[] }>('/api/matches')).data.find((item) => item.id === matchId)
+      setSelected(match ?? null)
+    } catch { setSelected(null) }
   }, [])
   useEffect(() => {
     void refreshNotifications()
-    const timer = window.setInterval(() => void refreshNotifications(), 30_000)
+    const timer = window.setInterval(() => void refreshNotifications(), 12_000)
     const onChanged = () => void refreshNotifications()
     window.addEventListener('sugar:notifications-changed', onChanged)
     return () => { window.clearInterval(timer); window.removeEventListener('sugar:notifications-changed', onChanged); if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }
   }, [refreshNotifications, user.id])
   useEffect(() => { if (tab === 'chats') void apiRequest('/api/notifications/read', { method: 'POST', body: JSON.stringify({ kinds: ['chat_request'] }) }).then(() => refreshNotifications()).catch(() => undefined) }, [refreshNotifications, tab])
+  useEffect(() => { if (tab === 'gifts') void apiRequest('/api/notifications/read', { method: 'POST', body: JSON.stringify({ kinds: ['gift'] }) }).then(() => refreshNotifications()).catch(() => undefined) }, [refreshNotifications, tab])
   // Notificaciones nativas: al tocar un aviso se abre la pestaña correspondiente.
   // Si aún no hay permiso se muestra una invitación propia antes del permiso del sistema,
   // también a quienes ya tenían la app instalada. Con la app anterior (sin módulo) se pide actualizar.
@@ -1321,9 +1388,10 @@ function Shell({ user, onLogout, onUserUpdated, onAccountDeleted }: { user: Back
   useEffect(() => {
     let disposed = false
     void initPushNotifications((target) => {
-      setSelected(null); setSupportSelected(false)
-      setTab(target.route === 'matches' ? 'matches' : 'chats')
-    }, () => void refreshNotifications()).then((state) => {
+      setSupportSelected(false)
+      if (target.route === 'matches' || target.route === 'gifts') { setSelected(null); setTab(target.route === 'gifts' ? 'gifts' : 'matches'); return }
+      void openMatchById(target.matchId)
+    }, () => { void refreshNotifications(); window.dispatchEvent(new Event('sugar:chats-changed')) }).then((state) => {
       if (disposed || (state !== 'prompt' && state !== 'outdated')) return
       let snoozedUntil: number
       try { snoozedUntil = Number(localStorage.getItem(`sugar:push-prompt:${state}`) ?? 0) } catch { snoozedUntil = 0 }
@@ -1331,7 +1399,7 @@ function Shell({ user, onLogout, onUserUpdated, onAccountDeleted }: { user: Back
       window.setTimeout(() => { if (!disposed) setPushPrompt(state) }, 1500)
     })
     return () => { disposed = true }
-  }, [refreshNotifications, user.id])
+  }, [refreshNotifications, openMatchById, user.id])
   const snoozePushPrompt = (state: PushPermission, days: number) => {
     try { localStorage.setItem(`sugar:push-prompt:${state}`, String(Date.now() + days * 24 * 60 * 60 * 1000)) } catch { /* opcional */ }
     setPushPrompt(null)
@@ -1348,7 +1416,7 @@ function Shell({ user, onLogout, onUserUpdated, onAccountDeleted }: { user: Back
   const content = supportSelected ? <Chats user={user} selected={null} supportSelected onBack={clearChatSelection} onDiscover={goDiscover} onUserUpdated={onUserUpdated} /> : selected ? <Chats user={user} selected={selected} supportSelected={false} onBack={clearChatSelection} onDiscover={goDiscover} onUserUpdated={onUserUpdated} /> : tab === 'discover' ? <Discover accessStatus={discoverEntitlement} onMatch={setMatched} onProfile={() => setTab('profile')} /> : tab === 'matches' ? <Matches onMatch={setMatched} onSelect={(match) => { setSelected(match); setSupportSelected(false); setTab('chats') }} onDiscover={goDiscover} /> : tab === 'chats' ? <Chats user={user} selected={null} supportSelected={false} onBack={clearChatSelection} onSelect={(match) => { setSelected(match); setSupportSelected(false) }} onSupportSelect={() => { setSelected(null); setSupportSelected(true) }} onDiscover={goDiscover} onUserUpdated={onUserUpdated} /> : tab === 'gifts' ? <GiftsSection user={user} onChanged={() => setGiftRefresh((value) => value + 1)} onOpenChat={(match) => { setSelected(match); setSupportSelected(false); setTab('chats') }} /> : <Profile user={user} onLogout={onLogout} onUserUpdated={onUserUpdated} onAccountDeleted={onAccountDeleted} />
   const allNavItems = [{ key: 'discover', label: 'Descubrir', icon: Compass }, { key: 'matches', label: 'Matches', icon: Heart }, { key: 'chats', label: 'Chats', icon: MessageCircle }, { key: 'gifts', label: user.role === 'man' ? 'Envía regalos' : 'Recibe regalos', icon: Gift }, { key: 'profile', label: 'Perfil', icon: UserRound }] as const
   const navItems = allNavItems
-  return <main className="app-shell"><div className="app-content">{content}</div><nav className="bottom-nav bottom-nav--gifts">{navItems.map(({ key, label, icon: Icon }) => <button className={tab === key ? 'nav-item is-active' : 'nav-item'} key={key} onClick={() => { setTab(key); clearChatSelection() }}><Icon size={20} fill={key === 'matches' && tab === key ? 'currentColor' : 'none'} /><span>{label}</span>{key === 'gifts' && giftBadge > 0 && <i className="nav-badge">{giftBadge}</i>}{key === 'matches' && tab !== 'matches' && ((unreadByKind.like ?? 0) + (unreadByKind.match ?? 0)) > 0 && <i className="nav-badge">{(unreadByKind.like ?? 0) + (unreadByKind.match ?? 0)}</i>}{key === 'chats' && tab !== 'chats' && (unreadByKind.chat_request ?? 0) > 0 && <i className="nav-badge">{unreadByKind.chat_request}</i>}</button>)}</nav>{matched && <MatchPopup candidate={matched} onClose={() => setMatched(null)} onChat={() => { setMatched(null); clearChatSelection(); setTab('chats') }} />}{pushPrompt && <PushPermissionSheet state={pushPrompt} onLater={() => snoozePushPrompt(pushPrompt, pushPrompt === 'outdated' ? 2 : 3)} onDone={() => setPushPrompt(null)} />}{toast && <button type="button" className="app-toast" onClick={() => { setToast(null); clearChatSelection(); setTab(toast.kind === 'like' || toast.kind === 'match' ? 'matches' : 'chats') }}>{toast.actorPhoto ? <img src={toast.actorPhoto} alt="" /> : <span className="app-toast__icon"><Heart size={17} fill="currentColor" /></span>}<span><b>{toast.title}</b><small>{toast.body}</small></span></button>}</main>
+  return <main className="app-shell"><div className="app-content">{content}</div><nav className="bottom-nav bottom-nav--gifts">{navItems.map(({ key, label, icon: Icon }) => <button className={tab === key ? 'nav-item is-active' : 'nav-item'} key={key} onClick={() => { setTab(key); clearChatSelection() }}><Icon size={20} fill={key === 'matches' && tab === key ? 'currentColor' : 'none'} /><span>{label}</span>{key === 'gifts' && giftBadge > 0 && <i className="nav-badge">{giftBadge}</i>}{key === 'matches' && tab !== 'matches' && ((unreadByKind.like ?? 0) + (unreadByKind.match ?? 0)) > 0 && <i className="nav-badge">{(unreadByKind.like ?? 0) + (unreadByKind.match ?? 0)}</i>}{key === 'chats' && (tab !== 'chats' || Boolean(selected)) && ((unreadByKind.chat_request ?? 0) + (chatsSummary?.unreadConversations ?? 0)) > 0 && <i className="nav-badge">{(unreadByKind.chat_request ?? 0) + (chatsSummary?.unreadConversations ?? 0)}</i>}</button>)}</nav>{matched && <MatchPopup candidate={matched} onClose={() => setMatched(null)} onChat={() => { setMatched(null); clearChatSelection(); setTab('chats') }} />}{pushPrompt && <PushPermissionSheet state={pushPrompt} onLater={() => snoozePushPrompt(pushPrompt, pushPrompt === 'outdated' ? 2 : 3)} onDone={() => setPushPrompt(null)} />}{toast && <button type="button" className="app-toast" onClick={() => { const item = toast; setToast(null); if (item.kind === 'like') { clearChatSelection(); setTab('matches') } else if (item.kind === 'gift') { clearChatSelection(); setTab('gifts') } else void openMatchById(item.matchId) }}>{toast.actorPhoto ? <img src={toast.actorPhoto} alt="" /> : <span className="app-toast__icon"><Heart size={17} fill="currentColor" /></span>}<span><b>{toast.title}</b><small>{toast.body}</small></span></button>}</main>
 }
 
 /** Invitación a activar avisos (antes del permiso del sistema) o a actualizar la app anterior. */
@@ -1552,6 +1620,15 @@ function AdminTestUsers({ onOpenMessages, onWriteToReal, onOpenUser }: { onOpenM
   const [realUsers, setRealUsers] = useState<MessagingPerson[] | null>(null)
   const [realCounts, setRealCounts] = useState({ all: 0, woman: 0, man: 0 })
   const [premiumBusy, setPremiumBusy] = useState('')
+  const [realReload, setRealReload] = useState(0)
+  const [convertBusy, setConvertBusy] = useState('')
+  const convertToTest = async (person: MessagingPerson) => {
+    if (!window.confirm(`¿Pasar a ${person.name} a Perfiles de prueba? Podrás escribir y enviar regalos desde esa cuenta en Mensajes → Perfiles de prueba.`)) return
+    setConvertBusy(person.id); setError('')
+    try { await apiRequest(`/api/admin/qa/users/${person.id}/test-account`, { method: 'PATCH', body: JSON.stringify({ isTestAccount: true }) }); setRealReload((value) => value + 1) }
+    catch (caught) { setError(caught instanceof ApiError ? caught.message : 'No se pudo cambiar la cuenta.') }
+    finally { setConvertBusy('') }
+  }
   useEffect(() => { Object.assign(qaTabMemory, { scope, roleFilter, searchQuery, page }) }, [scope, roleFilter, searchQuery, page])
   useEffect(() => {
     if (scope !== 'real') return
@@ -1560,7 +1637,7 @@ function AdminTestUsers({ onOpenMessages, onWriteToReal, onOpenUser }: { onOpenM
       .then((response) => { if (!cancelled) { setRealUsers(response.data); setRealCounts(response.roleCounts) } })
       .catch((caught) => { if (!cancelled) setError(caught instanceof ApiError ? caught.message : 'No se pudieron cargar los usuarios reales.') })
     return () => { cancelled = true }
-  }, [scope])
+  }, [scope, realReload])
   const [role, setRole] = useState<'man' | 'woman'>('woman')
   const [name, setName] = useState('')
   const [age, setAge] = useState('25')
@@ -1616,7 +1693,7 @@ function AdminTestUsers({ onOpenMessages, onWriteToReal, onOpenUser }: { onOpenM
   const realBlock = <div className="admin-test-browser">
     <label className="admin-test-search"><Search size={17} aria-hidden="true" /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Nombre, correo o ciudad" aria-label="Buscar usuarios reales" /><span>{filteredReal.length}</span></label>
     <div className="admin-test-filters" role="group" aria-label="Filtrar usuarios reales por tipo">{([['all', 'Todos'], ['woman', 'Mujeres'], ['man', 'Hombres']] as const).map(([filter, label]) => <button className={roleFilter === filter ? 'admin-test-filter is-active' : 'admin-test-filter'} type="button" key={filter} aria-pressed={roleFilter === filter} onClick={() => setRoleFilter(filter)}>{label}<span>{realCounts[filter]}</span></button>)}</div>
-    {!realUsers ? <Loading /> : filteredReal.length ? <div className="admin-test-list">{filteredReal.map((user) => <article className="admin-test-user" key={user.id}><div className="admin-test-user__top"><div className="admin-test-user__avatar">{user.photo ? <img src={user.photo} alt={`Foto de ${user.name}`} /> : <UserRound size={22} aria-hidden="true" />}</div><div className="admin-test-user__identity"><b>{user.name}, {user.age}</b><small>{user.email}</small><small>{user.city}</small><div className="admin-test-user__badges"><span className="admin-test-user__role">{user.role === 'man' ? 'Hombre' : 'Mujer'}</span><span className="admin-test-user__role admin-test-user__role--real">Real</span><span className={user.status === 'active' ? 'status status--active' : 'status'}>{adminStatusLabel(user.status)}</span></div></div><div className="admin-test-user__actions">{onWriteToReal && user.status === 'active' && <button type="button" className="outline-button" onClick={() => onWriteToReal(user)}><MessageSquare size={14} /> Escribir desde QA</button>}{onOpenUser && <button type="button" className="outline-button" onClick={() => onOpenUser(user.id)}><UserRound size={14} /> Ficha</button>}</div></div></article>)}</div> : <div className="admin-test-empty"><UserRound size={22} /><b>No hay usuarios reales con esos filtros</b></div>}
+    {!realUsers ? <Loading /> : filteredReal.length ? <div className="admin-test-list">{filteredReal.map((user) => <article className="admin-test-user" key={user.id}><div className="admin-test-user__top"><div className="admin-test-user__avatar">{user.photo ? <img src={user.photo} alt={`Foto de ${user.name}`} /> : <UserRound size={22} aria-hidden="true" />}</div><div className="admin-test-user__identity"><b>{user.name}, {user.age}</b><small>{user.email}</small><small>{user.city}</small><div className="admin-test-user__badges"><span className="admin-test-user__role">{user.role === 'man' ? 'Hombre' : 'Mujer'}</span><span className="admin-test-user__role admin-test-user__role--real">Real</span><span className={user.status === 'active' ? 'status status--active' : 'status'}>{adminStatusLabel(user.status)}</span></div></div><div className="admin-test-user__actions">{onWriteToReal && user.status !== 'suspended' && <button type="button" className="outline-button" onClick={() => onWriteToReal(user)}><MessageSquare size={14} /> Escribir desde QA</button>}<button type="button" className="outline-button" disabled={convertBusy !== ''} onClick={() => void convertToTest(user)}><Users size={14} /> {convertBusy === user.id ? 'Guardando…' : 'Pasar a prueba'}</button>{onOpenUser && <button type="button" className="outline-button" onClick={() => onOpenUser(user.id)}><UserRound size={14} /> Ficha</button>}</div></div></article>)}</div> : <div className="admin-test-empty"><UserRound size={22} /><b>No hay usuarios reales con esos filtros</b></div>}
   </div>
   const localRoleCounts = users.reduce((counts, user) => {
     counts.all += 1

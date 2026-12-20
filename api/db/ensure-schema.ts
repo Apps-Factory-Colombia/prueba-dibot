@@ -26,6 +26,10 @@ async function applyRuntimeSchema() {
   const userColumns = await columnNames('users')
   if (!userColumns.has('qa_premium')) await tursoClient.execute('ALTER TABLE `users` ADD `qa_premium` integer DEFAULT false NOT NULL')
   await tursoClient.execute('CREATE TABLE IF NOT EXISTS `admin_thread_reads` (`thread_key` text PRIMARY KEY NOT NULL, `last_read_at` integer NOT NULL, `updated_at` integer NOT NULL)')
+  // 0019: lecturas por chat para contar mensajes no leídos de cada conversación.
+  await tursoClient.execute('CREATE TABLE IF NOT EXISTS `match_reads` (`match_id` text NOT NULL, `user_id` text NOT NULL, `last_read_at` integer NOT NULL)')
+  await tursoClient.execute('CREATE UNIQUE INDEX IF NOT EXISTS `match_reads_pair_unique` ON `match_reads` (`match_id`,`user_id`)')
+  await tursoClient.execute('CREATE INDEX IF NOT EXISTS `match_reads_user_idx` ON `match_reads` (`user_id`)')
   for (const statement of safetySchemaStatements) await tursoClient.execute(statement)
   // Los perfiles demo sembrados son de prueba: no deben contarse como usuarios reales en el admin.
   await tursoClient.execute("UPDATE `users` SET `is_test_account` = 1 WHERE `email` LIKE '%.demo@example.com' AND `is_test_account` = 0")

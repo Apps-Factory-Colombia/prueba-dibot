@@ -5,6 +5,8 @@
  * inyecta la configuración en el bundle privado del servidor con estas constantes.
  * Nunca registra claves ni el contenido completo de la denuncia en los logs.
  */
+import { emailConfigured, sendEmail } from './email'
+
 declare const __SUGAR_AGENTMAIL_KEY__: string | undefined
 declare const __SUGAR_AGENTMAIL_INBOX__: string | undefined
 declare const __SUGAR_SAFETY_CONTACT__: string | undefined
@@ -28,7 +30,7 @@ function agentMailConfig() {
 }
 
 export function safetyNotificationsConfigured(): boolean {
-  return Boolean(agentMailConfig() || (process.env.EMAIL_API_URL?.trim() && process.env.EMAIL_API_KEY?.trim()))
+  return Boolean(emailConfigured() || agentMailConfig() || (process.env.EMAIL_API_URL?.trim() && process.env.EMAIL_API_KEY?.trim()))
 }
 
 export type SafetyNotificationResult = 'sent' | 'failed' | 'not_configured'
@@ -61,6 +63,10 @@ export async function sendSafetyEmail(subject: string, text: string): Promise<Sa
   const to = safetyContactEmails()
   if (!to.length) return 'not_configured'
   try {
+    if (emailConfigured()) {
+      const results = await Promise.all(to.map((recipient) => sendEmail(recipient, { subject, heading: subject, paragraphs: text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean) })))
+      if (results.every((result) => result === 'sent')) return 'sent'
+    }
     const agentMail = await sendWithAgentMail(to, subject, text)
     if (agentMail === true) return 'sent'
     const fallback = await sendWithEmailApi(to, subject, text)

@@ -314,3 +314,13 @@ export const adminThreadReads = sqliteTable('admin_thread_reads', {
   lastReadAt: integer('last_read_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
 })
+
+/** Última lectura de cada participante en un chat: permite contar mensajes no leídos por conversación. */
+export const matchReads = sqliteTable('match_reads', {
+  matchId: text('match_id').notNull(),
+  userId: text('user_id').notNull(),
+  lastReadAt: integer('last_read_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => ({
+  pairUnique: uniqueIndex('match_reads_pair_unique').on(table.matchId, table.userId),
+  userIndex: index('match_reads_user_idx').on(table.userId),
+}))

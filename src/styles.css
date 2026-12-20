@@ -3379,3 +3379,33 @@ select {
 .msg-pane--thread { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .msg-pane--thread .msg-thread { flex: 1 1 auto; min-height: 160px; max-height: none; }
 .msg-pane--thread .msg-composer { flex: none; }
+
+/* ---- Chats y matches: no leídos y acceso al perfil (2026-12-20) ---- */
+.list-row.is-unread b { font-weight: 900; }
+.list-row.is-unread small { color: var(--ink); font-weight: 700; }
+.chat-unread-badge { flex: 0 0 auto; min-width: 22px; height: 22px; display: grid; place-items: center; padding: 0 6px; border-radius: 999px; background: #ff4d6d; color: #fff; font-size: .7rem; font-style: normal; font-weight: 900; }
+.list-row--split { padding: 0 10px 0 14px; gap: 10px; }
+.list-row--split .list-row__photo { flex: 0 0 auto; padding: 0; border: 0; background: none; border-radius: 16px; cursor: pointer; }
+.list-row--split .list-row__main { flex: 1 1 auto; min-width: 0; min-height: 79px; display: flex; align-items: center; gap: 10px; padding: 10px 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.list-row--split .list-row__main span { min-width: 0; }
+.list-row--split .list-row__profile { flex: 0 0 auto; min-height: 36px; padding: 0 12px; border: 1px solid var(--line, #eee); border-radius: 999px; background: #fff; color: var(--purple-dark); font-size: .72rem; font-weight: 800; cursor: pointer; }
+.chat-header__person { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; padding: 4px 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.chat-header__person b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-profile--button { width: 100%; border: 0; background: none; color: inherit; cursor: pointer; font: inherit; }
+.chat-profile__open { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--purple-dark); font-size: .74rem; font-weight: 800; }
+.profile-detail__actions--chat { padding-left: 16px; padding-right: 16px; }
+@media (max-width: 380px) { .list-row--split .list-row__profile { display: none; } }
+
+/* ---- Admin: regalos y clientes reales en Perfiles de prueba ---- */
+.msg-gift-button { flex: 0 0 auto; width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--line, #eee); border-radius: 999px; background: #fff3f6; color: #c2185b; cursor: pointer; }
+.msg-gift-button:disabled { opacity: .45; cursor: not-allowed; }
+.msg-composer-row { display: flex; align-items: center; gap: 8px; }
+.msg-composer-row > form { flex: 1 1 auto; }
+.msg-gift-sheet { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line, #eee); border-radius: 16px; background: #fff; max-height: 280px; overflow: auto; }
+.msg-gift-sheet header { display: flex; justify-content: space-between; align-items: center; }
+.msg-gift-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.msg-gift-grid button { display: grid; gap: 2px; padding: 10px; border: 1px solid var(--line, #eee); border-radius: 12px; background: #fff; text-align: left; cursor: pointer; font: inherit; }
+.msg-gift-grid button small { color: var(--muted); font-size: .7rem; }
+.msg-gift-grid button:disabled { opacity: .5; }
+.msg-gift-note { margin: 0; color: var(--muted); font-size: .76rem; }
+.msg-tag--real { background: #e6f8ef; color: #1f7a4d; }
